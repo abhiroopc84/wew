@@ -1,0 +1,179 @@
+# wew
+
+A small, Snipping Tool–style screenshot and annotation app for **Linux (niri/Wayland), macOS and Windows**, built with [**Rune**](https://github.com/anomalyco/rune) (Anomaly's Rust UI framework). The interface is a fully squared-off, dark blueprint sheet with a technical grid, registration marks and **Geist Mono** as the only font.
+
+Launch wew to freeze every display, drag out a region (or click / press Enter for the whole display), annotate it, then copy it to the clipboard or save it as a PNG.
+
+## Features
+
+- Dark blueprint UI: squared corners everywhere, navy sheet, cyan linework, 24 pt grid, frame ticks and technical figure/status labels, all set in embedded **Geist Mono**.
+- Full-screen frozen-screenshot overlay on every connected display, with a live size badge while dragging.
+- Four capture modes in the snip overlay top bar:
+  - **Rectangle:** drag a rectangular region, or click / press Enter for the whole display.
+  - **Window:** picker listing on-screen windows. Captures the chosen window, applies platform window rounding (niri `geometry-corner-radius`, standard macOS window rounding, or Windows 11 rounding), then optionally bakes a soft alpha-aware drop shadow around it.
+  - **Full-screen:** click anywhere (or press Enter) to capture that entire display.
+  - **Freeform:** draw a loop around the region. While drawing, everything outside the loop is dimmed live and the inside stays bright; pixels outside the loop become transparent in the editor and exported PNG.
+- Editor with **Pen**, **Marker** (highlighter), **Rect** and **Arrow** tools, five colours and three sizes.
+- Undo / Redo, **Copy** to clipboard and **Save** as PNG. Keyboard shortcuts: `Ctrl+C` / `Cmd+C` copy, `Ctrl+S` / `Cmd+S` save, `Ctrl+Z` / `Cmd+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `Esc` close, and `P` / `M` or `H` / `R` / `A` for tools.
+- **Settings window** (`SETTINGS` in the overlay/editor top bar, `wew --settings`, or the **wew Settings** launcher entry):
+  - **Theme switcher:** Blueprint (dark navy/cyan), White Grey (light monochrome), Black Grey (dark monochrome), Blueprint Light (light blue), Amber (dark warm), Mint (light cool green).
+  - **24 pt technical grid toggle:** shows or hides the blueprint grid in the snip overlay, editor and settings preview.
+  - **Window capture shadow:** enabled by default; bakes a visible soft alpha-aware drop shadow around **Window mode** captures only, following the rounded-corner alpha. Exported PNG keeps the transparent padding.
+  - **Save button behavior:**
+    - **Fixed folder** — Save writes straight to a folder every time. Choose a custom folder with the native folder picker, or reset to the OS default.
+    - **Ask every time** — Save opens a native file picker so you choose the filename and location each time.
+  - **After capture:** **Open editor** (default) or **Save directly (no editor)**. Direct save writes to the custom fixed folder when Fixed folder is selected, otherwise to the OS default screenshots folder (see below). It never opens a file picker. If the direct save fails, wew falls back to the editor instead of losing the capture.
+  - **Clipboard:** **Auto copy on capture** copies every finished capture automatically, or **Copy button only** (default) waits for COPY / `Ctrl+C` / `Cmd+C`.
+  - Changes apply immediately and persist in the platform config file (see **Settings** below). Opening settings from the editor hides the overlay without discarding the unsaved snip and annotations; closing settings (`CLOSE`, `Esc`, or the window close button) restores the editor.
+- Cancel while selecting with **Esc**, **right-click**, or **CANCEL**. Close the editor with **Esc**, **right-click**, or **CLOSE**.
+- The overlay top bar also has **SETTINGS** and **CANCEL** buttons.
+
+### Platform behavior
+
+| Feature | Linux (niri/Wayland) | macOS | Windows |
+| --- | --- | --- | --- |
+| Display capture | `grim -o <output>` | `xcap` (CoreGraphics) | `xcap` (GDI) |
+| Window list + capture | niri IPC on the active workspace | `xcap` on-screen windows | `xcap` top-level windows |
+| Window rounding | niri `geometry-corner-radius` | 10 pt standard window rounding | 8 pt on Windows 11, square on Windows 10 |
+| Clipboard image | `wl-copy` | `arboard` (NSPasteboard) | `arboard` (Win32 clipboard) |
+| Native dialogs | XDG desktop portal + backend | AppKit NSOpenPanel/NSSavePanel | Win32 `IFileDialog` |
+| Default save folder | XDG pictures dir + `Screenshots` (usually `~/Pictures/Screenshots`) | Configured `com.apple.screencapture location`, else `~/Desktop` | `OneDrive\Pictures\Screenshots` if present, else `%USERPROFILE%\Pictures\Screenshots` |
+| Config file | `$XDG_CONFIG_HOME/wew/settings.conf` or `~/.config/wew/settings.conf` | `~/Library/Application Support/wew/settings.conf` | `%APPDATA%\wew\settings.conf` |
+
+## Requirements
+
+### Linux
+
+- Wayland with layer-shell (developed on niri).
+- `grim` for screen capture. Install it system-wide (`sudo pacman -S grim`) or drop a build at `~/.local/bin/grim`.
+- `wl-copy` / `wl-paste` from `wl-clipboard` for image clipboard support.
+- For native save/folder pickers: `xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gnome`.
+
+### macOS
+
+- macOS with Rune's Metal backend (Apple silicon or Intel).
+- **Grant Screen Recording permission** in **System Settings → Privacy & Security → Screen Recording** for the wew app/binary, then relaunch. Without it macOS returns black or empty captures and window titles may be missing.
+- Native file/folder pickers use AppKit. wew runs as an accessory app (no Dock icon).
+- Bind a launcher shortcut of your choice (Shortcuts, Raycast, skhd, Keyboard Maestro, etc.) to run `wew`. You can build a minimal `.app` or run the binary directly.
+
+### Windows
+
+- Windows 10 or 11 (x64 or ARM64).
+- Native file/folder pickers use the Win32 common item dialog; clipboard uses Win32.
+- Launch `wew.exe`. For a hotkey, create a shortcut to `wew.exe` and set its **Shortcut key** (or use PowerToys / AutoHotkey). Windows reserves many `Win+` combinations, so a `Ctrl+Alt+` chord is recommended.
+
+Geist Mono is embedded in the binary from `assets/geist-mono.ttf` (SIL Open Font License, see `assets/geist-OFL.txt`), so there is no system font to install.
+
+On Linux, wew calls `grim` directly for each niri output and never waits on the desktop portal for capture. On macOS and Windows, display and window capture go through `xcap`.
+
+## Build
+
+```sh
+cargo build --release
+cargo test --release
+```
+
+The release binary is `target/release/wew` (or `wew.exe` / `wew.app` layout depending on platform).
+
+Cross-target source checks:
+
+```sh
+cargo check --target x86_64-pc-windows-gnu
+cargo check --target x86_64-apple-darwin
+```
+
+## Install
+
+### Linux (niri)
+
+```sh
+./install.sh
+```
+
+The script installs:
+
+- `~/.local/bin/wew`
+- `~/.local/share/applications/wew.desktop`
+- `~/.local/share/applications/wew-settings.desktop`
+- `~/.local/share/icons/hicolor/scalable/apps/wew.svg`
+- On niri, it replaces the first `Mod+S { screenshot; }` (or legacy Rune Snip) binding in `~/.config/niri/cfg/keybinds.kdl` with `spawn "~/.local/bin/wew"`.
+
+### macOS
+
+```sh
+./install-macos.sh
+```
+
+This builds the release binary and installs a menu-bar-style `~/Applications/wew.app` bundle (no Dock icon). Launch it once and grant **Screen Recording** permission, then bind a shortcut to `open -a wew` (Shortcuts, Raycast, skhd, Keyboard Maestro, etc.). You can also run `target/release/wew --settings` directly.
+
+### Windows
+
+```powershell
+.\install-windows.ps1
+```
+
+This builds `wew.exe`, installs it to `%LOCALAPPDATA%\Programs\wew\wew.exe`, and creates a Desktop shortcut assigned the Windows shortcut key `Ctrl+Alt+S` (editable in the shortcut's Properties).
+
+## Usage
+
+1. Launch wew (`Super+S` on niri after running `install.sh`; your bound shortcut on macOS/Windows).
+2. In the top bar, press **SETTINGS** to open settings or **CANCEL** to dismiss the overlay. Drag a rectangle, or click once / press **Enter** for the whole display. **Esc** or **right-click** also cancels while selecting.
+3. Pick a capture mode from the **MODE** dropdown:
+   - **RECTANGLE** — drag a rectangle
+   - **WINDOW** — click a window in the list; it is captured with rounded corners and the optional shadow
+   - **FULL-SCREEN** — click or press Enter
+   - **FREEFORM** — draw a loop around the region
+4. Annotate in the editor. Click **COPY** (or `Ctrl+C` / `Cmd+C`) to put the PNG on the clipboard, or **SAVE** (`Ctrl+S` / `Cmd+S`) to save under the configured behavior.
+5. Press `Esc`, right-click, or **CLOSE** to close.
+
+The editor stays open after Copy/Save so you can keep annotating; the footer shows the result of the last action. Click **SETTINGS** to switch theme, toggle the grid/shadow, or change save/clipboard/after-capture behavior.
+
+## Settings
+
+- Run `wew --settings` or launch **wew Settings** from the app menu.
+- Or click **SETTINGS** in the editor/overlay; the snip overlay is hidden while settings is open and restored when you close settings.
+- Settings are saved automatically in `settings.conf` at the platform config path shown at the bottom of the settings window:
+
+```ini
+theme=blueprint
+grid=on
+window_shadow=on
+save_target=fixed      # fixed | ask
+save_dir=              # empty = OS default; otherwise a selected folder
+clipboard=button       # button | auto
+after_capture=editor   # editor | save
+```
+
+Themes: `blueprint`, `white-grey`, `black-grey`, `blueprint-light`, `amber`, `mint`.
+`grid=off` hides the technical grid while keeping the sheet frame, labels and registration marks.
+`window_shadow=off` disables the shadow baked around Window mode captures.
+`save_target=ask` opens a native file picker on every Save; `after_capture=save` skips the editor and writes to the configured fixed folder (or the OS default folder when picker mode is selected).
+`clipboard=auto` copies every finished capture automatically.
+
+## How it works
+
+- `main()` calls `rune::run_windows_with` and captures every Rune `Display` in parallel.
+  - **Linux:** `platform/linux.rs` maps each display to a niri output and runs `grim -o <output> -t png -`, uses niri IPC for window capture and `wl-copy` for clipboard images.
+  - **macOS / Windows:** `platform/desktop.rs` matches each Rune display to an `xcap` monitor, captures displays/windows with `xcap`, and writes clipboard images with `arboard`.
+- Each display gets one Rune `OverlaySpec` fullscreen overlay at the Overlay level. The overlay renders the frozen capture and all UI; no separate editor window is needed.
+- Selection coordinates are converted from overlay points to capture pixels using the output scale.
+- Annotations are stored in capture pixel coordinates and drawn on screen with Rune `Shape`/`canvas`; Copy/Save rasterize the same geometry into the cropped PNG with `tiny-skia` and encode it with `image`.
+- Native file/folder pickers come from Rune's `native-file-dialog` support, which uses the XDG portal on Linux and native dialogs on macOS/Windows.
+- `WEW_DEMO=editor` opens a demo editor with sample annotations for UI checks. `WEW_AUTOTEST=select|save|saveask|settings|...` drives synthetic pointer input for local end-to-end checks.
+
+## Layout
+
+```text
+wew/
+  Cargo.toml
+  install.sh
+  install-macos.sh
+  install-windows.ps1
+  assets/wew.svg      # squared blueprint app icon
+  assets/geist-mono.ttf # UI font (OFL)
+  assets/geist-OFL.txt
+  src/main.rs           # overlays, blueprint UI, editor, raster export, tests
+  src/platform/mod.rs
+  src/platform/linux.rs   # niri + grim + wl-copy + XDG paths
+  src/platform/desktop.rs # macOS/Windows: xcap + arboard + native paths/dialogs
+```
