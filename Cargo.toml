@@ -1,0 +1,25 @@
+[package]
+name = "wew"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Cross-platform Snipping Tool-style screenshot and annotation app built with Rune"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "c3314099dc5e96f3fcc1f83e9163c0e3e932f14a", features = ["native-file-dialog"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+serde_json = "1"
+time = { version = "0.3", features = ["local-offset"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+xcap = "0.10.2"
+arboard = "3.7.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-version = "0.101.0"
+
+[profile.release]
+opt-level = 2
+codegen-units = 16
+strip = true

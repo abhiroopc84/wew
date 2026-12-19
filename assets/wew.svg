@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M16 0H0V16" fill="none" stroke="#3a86b8" stroke-opacity="0.35" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3fd0ff"/>
+      <stop offset="1" stop-color="#9be7ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" fill="#071b2d"/>
+  <rect x="2" y="2" width="124" height="124" fill="url(#grid)"/>
+  <rect x="8" y="8" width="112" height="112" fill="none" stroke="#3fd0ff" stroke-opacity="0.45" stroke-width="6"/>
+  <rect x="12" y="12" width="104" height="104" fill="none" stroke="#3fd0ff" stroke-opacity="0.22" stroke-width="4"/>
+  <path d="M18 42V18H42M110 42V18H86M18 86V110H42M110 86V110H86" fill="none" stroke="url(#accent)" stroke-width="8"/>
+  <rect x="34" y="64" width="52" height="10" fill="#ffd166"/>
+  <path d="M45 86C57 69 72 61 90 59" fill="none" stroke="#ff5c5c" stroke-width="7"/>
+  <rect x="91" y="54" width="8" height="8" fill="#3fd0ff"/>
+</svg>
