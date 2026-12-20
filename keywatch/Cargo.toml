@@ -1,0 +1,5 @@
+[package]
+name = "keywatch"
+version = "0.1.0"
+edition = "2024"
+description = "Low-level Print Screen chord watcher for wew on Windows"

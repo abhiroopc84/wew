@@ -1,0 +1,5 @@
+[package]
+name = "winicon"
+version = "0.1.0"
+edition = "2024"
+description = "Sets a Rune window's taskbar icon from the executable's embedded icon resource"

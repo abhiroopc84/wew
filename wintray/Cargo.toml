@@ -1,0 +1,5 @@
+[package]
+name = "wintray"
+version = "0.1.0"
+edition = "2024"
+description = "Windows notification-area (tray) icon for the wew background listener"
