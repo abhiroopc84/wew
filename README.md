@@ -1,10 +1,22 @@
-# wew
+<div align="center">
 
 ![wew — screenshot and annotation](assets/github-hero.png)
+
+### Wew
+
+[Features](#features) &nbsp;&bull;&nbsp; [Requirements](#requirements) &nbsp;&bull;&nbsp; [Build](#build) &nbsp;&bull;&nbsp; [Install](#build) &nbsp;&bull;&nbsp; [Contributing](CONTRIBUTING.md)
+
+[![CI](https://github.com/abhiroopc84/wew/actions/workflows/ci.yml/badge.svg)](https://github.com/abhiroopc84/ansa/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/abhiroopc84/wew?style=flat&logo=github)](https://github.com/abhiroopc84/ansa/stargazers)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat)](LICENSE)
+
+</div>
 
 A small, Snipping Tool–style screenshot and annotation app for **Linux (niri/Wayland), macOS and Windows**, built with [**Rune**](https://github.com/anomalyco/rune) (Anomaly's Rust UI framework). The interface is a fully squared-off, dark blueprint sheet with a technical grid, registration marks and **Geist Mono** as the only font.
 
 Launch wew to freeze every display, drag out a region (or click / press Enter for the whole display), annotate it, then copy it to the clipboard or save it as a PNG.
+
+
 
 ## Features
 
@@ -129,17 +141,6 @@ This builds `wew.exe`, installs it to `%LOCALAPPDATA%\Programs\wew\wew.exe`, cre
 ```
 
 Builds `wew.exe` and embeds it into `dist\wew-setup.exe`, a single self-contained installer with the same blueprint UI as the app. It installs per-user (no admin), creates the Desktop shortcut, registers an Apps & Features uninstall entry, and can uninstall or update an existing install. The copied `uninstall.exe` (or `wew-setup.exe --uninstall`) removes everything again.
-
-## Website
-
-```sh
-cd site
-npm install
-npm run dev      # local preview
-npm run build    # static site in site/dist
-```
-
-The React site in `site/` showcases wew in the same blueprint UI: capture modes, editor tools, the six live-switchable themes, settings, platform notes and install instructions.
 
 ## Usage
 
