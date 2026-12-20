@@ -7,18 +7,20 @@ Launch wew to freeze every display, drag out a region (or click / press Enter fo
 ## Features
 
 - Dark blueprint UI: squared corners everywhere, navy sheet, cyan linework, 24 pt grid, frame ticks and technical figure/status labels, all set in embedded **Geist Mono**.
-- Full-screen frozen-screenshot overlay on every connected display, with a live size badge while dragging.
+- Full-screen frozen-screenshot overlay on every connected display with no tint over the capture, so the real screen stays clearly visible, plus a live size badge while dragging.
 - Four capture modes in the snip overlay top bar:
   - **Rectangle:** drag a rectangular region, or click / press Enter for the whole display.
-  - **Window:** picker listing on-screen windows. Captures the chosen window, applies platform window rounding (niri `geometry-corner-radius`, standard macOS window rounding, or Windows 11 rounding), then optionally bakes a soft alpha-aware drop shadow around it.
+  - **Window:** picker listing on-screen windows, or on Windows an optional hover picker that highlights the real window under the pointer and captures it on click. Captures the chosen window, applies platform window rounding (niri `geometry-corner-radius`, standard macOS window rounding, or Windows 11 rounding), then optionally bakes a soft alpha-aware drop shadow around it.
   - **Full-screen:** click anywhere (or press Enter) to capture that entire display.
   - **Freeform:** draw a loop around the region. While drawing, everything outside the loop is dimmed live and the inside stays bright; pixels outside the loop become transparent in the editor and exported PNG.
-- Editor with **Pen**, **Marker** (highlighter), **Rect** and **Arrow** tools, five colours and three sizes.
-- Undo / Redo, **Copy** to clipboard and **Save** as PNG. Keyboard shortcuts: `Ctrl+C` / `Cmd+C` copy, `Ctrl+S` / `Cmd+S` save, `Ctrl+Z` / `Cmd+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `Esc` close, and `P` / `M` or `H` / `R` / `A` for tools.
+- Editor with **Pen**, **Marker** (highlighter), **Rect**, **Arrow** and **Eraser** tools, five colours and three sizes. On Windows and macOS the editor opens in a normal resizable window (with wew's blueprint titlebar on Windows); Linux keeps the in-overlay full-screen editor.
+- Undo / Redo, **Copy** to clipboard and **Save** as PNG. Keyboard shortcuts: `Ctrl+C` / `Cmd+C` copy, `Ctrl+S` / `Cmd+S` save, `Ctrl+Z` / `Cmd+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `Esc` close, and `P` / `M` or `H` / `R` / `A` / `E` for tools.
 - **Settings window** (`SETTINGS` in the overlay/editor top bar, `wew --settings`, or the **wew Settings** launcher entry):
-  - **Theme switcher:** Blueprint (dark navy/cyan), White Grey (light monochrome), Black Grey (dark monochrome), Blueprint Light (light blue), Amber (dark warm), Mint (light cool green).
+  - **Theme switcher:** Blueprint (dark navy/cyan), White Grey (monochrome light, matched to the ansa light palette: #ffffff / #f4f4f4 / #161616 / #525252), Black Grey (deep monochrome dark, near-black #050505 sheet with dark grey #111111 surfaces — the default), Blueprint Light (light blue), Amber (dark warm), Mint (light cool green).
   - **24 pt technical grid toggle:** shows or hides the blueprint grid in the snip overlay, editor and settings preview.
   - **Window capture shadow:** enabled by default; bakes a visible soft alpha-aware drop shadow around **Window mode** captures only, following the rounded-corner alpha. Exported PNG keeps the transparent padding.
+  - **Window picker (Windows):** choose **Pick from list** to select a window from a list, or **Pick by hover** to point at the actual window on screen and click to capture it.
+  - **Custom titlebar:** on Windows the settings window replaces the native titlebar with wew's own blueprint titlebar, drag region and squared caption buttons (resize, Aero Snap and double-click maximize still work).
   - **Save button behavior:**
     - **Fixed folder** — Save writes straight to a folder every time. Choose a custom folder with the native folder picker, or reset to the OS default.
     - **Ask every time** — Save opens a native file picker so you choose the filename and location each time.
@@ -60,7 +62,11 @@ Launch wew to freeze every display, drag out a region (or click / press Enter fo
 
 - Windows 10 or 11 (x64 or ARM64).
 - Native file/folder pickers use the Win32 common item dialog; clipboard uses Win32.
-- Launch `wew.exe`. For a hotkey, create a shortcut to `wew.exe` and set its **Shortcut key** (or use PowerToys / AutoHotkey). Windows reserves many `Win+` combinations, so a `Ctrl+Alt+` chord is recommended.
+- Launch `wew.exe` or use the Print Screen shortcuts. The installer registers a windowless background listener (`wew.exe --daemon`) at sign-in, so no wew window or terminal is needed:
+  - **PrtSc** — open the capture window (Rectangle mode).
+  - **PrtSc + 1 / 2 / 3 / 4** — open the capture window directly in Rectangle / Window / Full-screen / Freeform.
+  - **Win + PrtSc** — silent quick capture: grabs every display, saves PNGs to the configured folder and copies the primary display to the clipboard, with no capture window or editor.
+  - The listener swallows Print Screen itself, so the Windows Snipping Tool does not also open.
 
 Geist Mono is embedded in the binary from `assets/geist-mono.ttf` (SIL Open Font License, see `assets/geist-OFL.txt`), so there is no system font to install.
 
@@ -112,7 +118,26 @@ This builds the release binary and installs a menu-bar-style `~/Applications/wew
 .\install-windows.ps1
 ```
 
-This builds `wew.exe`, installs it to `%LOCALAPPDATA%\Programs\wew\wew.exe`, and creates a Desktop shortcut assigned the Windows shortcut key `Ctrl+Alt+S` (editable in the shortcut's Properties).
+This builds `wew.exe`, installs it to `%LOCALAPPDATA%\Programs\wew\wew.exe`, creates a Desktop shortcut (no assigned hotkey) and registers the background Print Screen listener (`wew.exe --daemon`) under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Release builds are GUI-subsystem apps, so no terminal window ever opens. The installer manages the same setup interactively; uninstalling removes the startup entry again.
+
+#### Blueprint installer
+
+```powershell
+.\build-installer.ps1
+```
+
+Builds `wew.exe` and embeds it into `dist\wew-setup.exe`, a single self-contained installer with the same blueprint UI as the app. It installs per-user (no admin), creates the Desktop shortcut, registers an Apps & Features uninstall entry, and can uninstall or update an existing install. The copied `uninstall.exe` (or `wew-setup.exe --uninstall`) removes everything again.
+
+## Website
+
+```sh
+cd site
+npm install
+npm run dev      # local preview
+npm run build    # static site in site/dist
+```
+
+The React site in `site/` showcases wew in the same blueprint UI: capture modes, editor tools, the six live-switchable themes, settings, platform notes and install instructions.
 
 ## Usage
 
@@ -126,7 +151,7 @@ This builds `wew.exe`, installs it to `%LOCALAPPDATA%\Programs\wew\wew.exe`, and
 4. Annotate in the editor. Click **COPY** (or `Ctrl+C` / `Cmd+C`) to put the PNG on the clipboard, or **SAVE** (`Ctrl+S` / `Cmd+S`) to save under the configured behavior.
 5. Press `Esc`, right-click, or **CLOSE** to close.
 
-The editor stays open after Copy/Save so you can keep annotating; the footer shows the result of the last action. Click **SETTINGS** to switch theme, toggle the grid/shadow, or change save/clipboard/after-capture behavior.
+The editor stays open after Copy/Save so you can keep annotating; the footer shows the result of the last action. On Windows and macOS captures open in a normal resizable `Wew Editor` window with a screen-aware minimum width/height (1120 × 700 logical body before the titlebar). Click **SETTINGS** to switch theme, toggle the grid/shadow, or change save/clipboard/after-capture behavior.
 
 ## Settings
 
@@ -138,6 +163,7 @@ The editor stays open after Copy/Save so you can keep annotating; the footer sho
 theme=blueprint
 grid=on
 window_shadow=on
+window_pick=list       # list | hover (hover is Windows-only)
 save_target=fixed      # fixed | ask
 save_dir=              # empty = OS default; otherwise a selected folder
 clipboard=button       # button | auto
