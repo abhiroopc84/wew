@@ -142,6 +142,23 @@ This builds `wew.exe`, installs it to `%LOCALAPPDATA%\Programs\wew\wew.exe`, cre
 
 Builds `wew.exe` and embeds it into `dist\wew-setup.exe`, a single self-contained installer with the same blueprint UI as the app. It installs per-user (no admin), creates the Desktop shortcut, registers an Apps & Features uninstall entry, and can uninstall or update an existing install. The copied `uninstall.exe` (or `wew-setup.exe --uninstall`) removes everything again.
 
+## Releases and CI
+
+GitHub Actions (`.github/workflows/build-installers.yml`) builds every installer on pushes and pull requests, and publishes them to a GitHub Release when a `v*` tag is pushed:
+
+- **Windows** — lean compressed blueprint installer `wew-setup.exe` (Wew Setup, ~40 MB).
+- **Linux** — portable `wew-<version>-linux-x86_64.tar.gz` with bundled `install.sh`, plus a `.deb` package (`wew_<version>_amd64.deb`).
+- **macOS** — ad-hoc signed `wew.app` packaged as `.dmg` and `.zip` for both Apple Silicon (`arm64`) and Intel (`x86_64`).
+
+To publish a release:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Packaging scripts live in `packaging/linux/` and `packaging/macos/` and can also be run locally on those platforms.
+
 ## Usage
 
 1. Launch wew (`Super+S` on niri after running `install.sh`; your bound shortcut on macOS/Windows).

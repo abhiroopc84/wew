@@ -22,7 +22,7 @@ keywatch = { path = "keywatch" }
 winicon = { path = "winicon" }
 wintray = { path = "wintray" }
 
-[build-dependencies]
+[target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
 
 [profile.release]
