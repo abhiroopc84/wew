@@ -72,7 +72,7 @@ jobs:
 
   macos:
     name: macOS installer (${{ matrix.arch }})
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
