@@ -1,0 +1,29 @@
+[package]
+name = "wew-setup"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Blueprint-styled Windows installer for wew"
+
+[[bin]]
+name = "wew-setup"
+path = "src/main.rs"
+
+[dependencies]
+# Lean Windows-only feature set: no macOS/Linux/Web backends, no media/svg/pdf/spellcheck/
+# virtual-list/devtools/headless code — only what the setup UI uses. text-full keeps the
+# embedded Geist Mono font working; direct-dx12 is the Windows renderer.
+rune = { git = "https://github.com/anomalyco/rune", rev = "c3314099dc5e96f3fcc1f83e9163c0e3e932f14a", default-features = false, features = ["desktop-shell", "text-full", "direct-dx12"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winicon = { path = "../winicon" }
+
+[build-dependencies]
+winresource = "0.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 16
+strip = true
