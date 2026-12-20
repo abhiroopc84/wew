@@ -1,5 +1,7 @@
 # wew
 
+![wew — screenshot and annotation](assets/github-hero.png)
+
 A small, Snipping Tool–style screenshot and annotation app for **Linux (niri/Wayland), macOS and Windows**, built with [**Rune**](https://github.com/anomalyco/rune) (Anomaly's Rust UI framework). The interface is a fully squared-off, dark blueprint sheet with a technical grid, registration marks and **Geist Mono** as the only font.
 
 Launch wew to freeze every display, drag out a region (or click / press Enter for the whole display), annotate it, then copy it to the clipboard or save it as a PNG.
