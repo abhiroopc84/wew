@@ -5,7 +5,7 @@ use rune::{Display, NativeDisplayId};
 
 use crate::{ImageBuf, WindowChoice, home_dir};
 
-pub const LAUNCH_SHORTCUT: &str = if cfg!(target_os = "macos") { "BIND A SHORTCUT" } else { "LAUNCH HOTKEY" };
+pub const LAUNCH_SHORTCUT: &str = if cfg!(target_os = "macos") { "BIND A SHORTCUT" } else { "PRTSC // WIN+PRTSC" };
 pub const PRIMARY_MOD: &str = if cfg!(target_os = "macos") { "CMD" } else { "CTRL" };
 
 pub fn focused_output_name() -> Option<String> {
@@ -182,39 +182,64 @@ pub fn copy_png_to_clipboard(png: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("clipboard write failed: {e}"))
 }
 
+/// Describes one capturable top-level window, skipping wew's own windows, minimized and
+/// tiny helper windows. The bounds are in physical desktop pixels.
+fn window_choice(w: &xcap::Window) -> Option<WindowChoice> {
+    let pid = w.pid().ok()?;
+    if pid == std::process::id() {
+        return None;
+    }
+    if w.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let (Ok(x), Ok(y), Ok(width), Ok(height)) = (w.x(), w.y(), w.width(), w.height()) else { return None };
+    if width < 80 || height < 50 {
+        return None;
+    }
+    let title = w.title().unwrap_or_default().trim().to_owned();
+    let app = w.app_name().unwrap_or_default().trim().to_owned();
+    if title.is_empty() && app.is_empty() {
+        return None;
+    }
+    let id = w.id().ok()?;
+    let title_display = if title.is_empty() { "(untitled)".to_owned() } else { title };
+    let app_id = if app.is_empty() { "unknown".to_owned() } else { app };
+    Some(WindowChoice { id: id as u64, app_id, title: title_display, tag: "WINDOW".to_owned(), x, y, w: width, h: height })
+}
+
 pub fn window_choices() -> Result<Vec<WindowChoice>, String> {
-    let own_pid = std::process::id();
     let windows = xcap::Window::all().map_err(|e| format!("could not list windows: {e}"))?;
     let mut out = Vec::new();
     for w in windows {
         if out.len() >= 8 {
             break;
         }
-        let Ok(pid) = w.pid() else { continue };
-        if pid == own_pid {
-            continue;
+        if let Some(choice) = window_choice(&w) {
+            out.push(choice);
         }
-        if w.is_minimized().unwrap_or(false) {
-            continue;
-        }
-        let (Ok(width), Ok(height)) = (w.width(), w.height()) else { continue };
-        if width < 80 || height < 50 {
-            continue;
-        }
-        let title = w.title().unwrap_or_default().trim().to_owned();
-        let app = w.app_name().unwrap_or_default().trim().to_owned();
-        if title.is_empty() && app.is_empty() {
-            continue;
-        }
-        let Ok(id) = w.id() else { continue };
-        let title_display = if title.is_empty() { "(untitled)".to_owned() } else { title };
-        let app_id = if app.is_empty() { "unknown".to_owned() } else { app };
-        out.push(WindowChoice { id: id as u64, app_id, title: title_display, tag: "WINDOW".to_owned() });
     }
     if out.is_empty() {
         return Err("no capturable windows found (on macOS, grant Screen Recording permission)".to_owned());
     }
     Ok(out)
+}
+
+/// Returns the topmost capturable window under a physical desktop pixel, or None when the
+/// point is over the desktop or one of wew's own windows. xcap lists top-level windows in
+/// z-order, so the first window whose bounds contain the point is the one the user sees there.
+pub fn window_at_point(px: i32, py: i32) -> Result<Option<WindowChoice>, String> {
+    let windows = xcap::Window::all().map_err(|e| format!("could not list windows: {e}"))?;
+    for w in windows {
+        let Some(choice) = window_choice(&w) else { continue };
+        let x0 = choice.x;
+        let y0 = choice.y;
+        let x1 = choice.x.saturating_add(choice.w as i32);
+        let y1 = choice.y.saturating_add(choice.h as i32);
+        if px >= x0 && px < x1 && py >= y0 && py < y1 {
+            return Ok(Some(choice));
+        }
+    }
+    Ok(None)
 }
 
 fn window_corner_radius() -> f32 {

@@ -189,11 +189,20 @@ pub fn window_choices() -> Result<Vec<WindowChoice>, String> {
                 app_id,
                 title,
                 tag: if floating { "FLOAT".to_owned() } else { "TILED".to_owned() },
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
             })
         })
         .collect();
     choices.truncate(8);
     Ok(choices)
+}
+
+/// Hover picking is Windows-only for now; Linux keeps the niri window list.
+pub fn window_at_point(_px: i32, _py: i32) -> Result<Option<WindowChoice>, String> {
+    Ok(None)
 }
 
 fn capture_window_by_id(id: u64) -> Result<ImageBuf, String> {

@@ -7,6 +7,9 @@
 //! xcap + arboard through the same overlay, editor, settings and export pipeline.
 
 #![forbid(unsafe_code)]
+// Release builds are GUI apps: without this Windows opens a conhost terminal window whenever
+// wew.exe is launched from a shortcut or Explorer. Debug builds keep the console for logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod platform;
 
@@ -20,11 +23,33 @@ use rune::{
     App, AppHandle, AppSpec, CloseResponse, Color, Cursor, Cx, Display, DisplayTarget, El,
     FileDialogOptions, Icon, Key, KeyEvent, LineCap, LiveShape, OverlayHandle, OverlayInput,
     OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Phase, Pixels, PointerButton,
-    RunOptions, ScrollSpec, SharedWindowSpec, Shape, Tx, WindowHandle, WindowOptions, WindowSpec,
-    canvas, canvas_live, canvas_with, col, el, icon, row, text,
+    RunOptions, ScrollSpec, SharedWindowSpec, Shape, Titlebar, Tx, WindowHandle, WindowOptions, WindowSpec,
+    canvas, canvas_live, col, el, icon, row, text,
 };
 
 const GEIST_MONO: &[u8] = include_bytes!("../assets/geist-mono.ttf");
+
+/// Height of the app-drawn settings titlebar on Windows, in logical points.
+const SETTINGS_TITLEBAR_HEIGHT: f32 = 40.0;
+/// Whether the settings window replaces the native titlebar with wew's own (Windows only).
+const CUSTOM_SETTINGS_TITLEBAR: bool = cfg!(target_os = "windows");
+/// Height of the app-drawn editor titlebar on Windows, in logical points.
+const EDITOR_TITLEBAR_HEIGHT: f32 = 40.0;
+/// Whether the editor window replaces the native titlebar with wew's own (Windows only).
+const CUSTOM_EDITOR_TITLEBAR: bool = cfg!(target_os = "windows");
+/// Minimum editor window size in logical points, so the toolbar, figure tag, preview and
+/// footer never overlap. Clamped down to the monitor's work area on very small screens.
+/// Editor minimum size as a share of the display: 50% of the display width and 60% of the
+/// display height (clamped to the monitor's usable work area on small screens).
+const EDITOR_MIN_WIDTH_FRAC: f32 = 0.5;
+const EDITOR_MIN_HEIGHT_FRAC: f32 = 0.6;
+/// Absolute floor for the editor body; below this the image area would collide with the chrome.
+const EDITOR_HARD_MIN_BODY_HEIGHT: f32 = 380.0;
+/// Whether captured snips open in a normal resizable editor window instead of the
+/// full-screen overlay (Windows and macOS; Linux keeps the in-overlay editor).
+const WINDOWED_EDITOR: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+/// Marker stored in Host::suspended while the settings window is open over the editor window.
+const EDITOR_SUSPEND_KEY: &str = "__editor__";
 
 /// Filled downward chevron for the capture-mode dropdown button.
 const ICON_CHEVRON_DOWN: Icon = Icon {
@@ -98,7 +123,7 @@ impl ThemeId {
     }
 
     fn from_id(id: &str) -> ThemeId {
-        ThemeId::ALL.into_iter().find(|t| t.id() == id.trim()).unwrap_or(ThemeId::Blueprint)
+        ThemeId::ALL.into_iter().find(|t| t.id() == id.trim()).unwrap_or(ThemeId::BlackGrey)
     }
 
     fn label(self) -> &'static str {
@@ -139,46 +164,53 @@ impl ThemeId {
                 grid_frame_inner: Color { r: 0.45, g: 0.84, b: 1.0, a: 0.20 },
                 swatch_outline: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 },
             },
+            // White Grey mirrors the ansa light theme: #ffffff sheet, #f4f4f4 surface,
+            // #161616 text/accent, #525252 muted, #e0e0e0 hairline, #161616 selection wash.
             ThemeId::WhiteGrey => ThemeColors {
                 dark: false,
-                sheet: Color { r: 0.955, g: 0.960, b: 0.965, a: 1.0 },
-                panel: Color { r: 1.0, g: 1.0, b: 1.0, a: 0.97 },
-                panel_solid: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-                border: Color { r: 0.36, g: 0.41, b: 0.47, a: 0.72 },
-                border_dim: Color { r: 0.36, g: 0.41, b: 0.47, a: 0.26 },
-                text: Color { r: 0.09, g: 0.11, b: 0.14, a: 1.0 },
-                muted: Color { r: 0.38, g: 0.43, b: 0.49, a: 1.0 },
-                accent: Color { r: 0.13, g: 0.38, b: 0.82, a: 1.0 },
-                accent_soft: Color { r: 0.13, g: 0.38, b: 0.82, a: 0.12 },
-                hover: Color { r: 0.10, g: 0.14, b: 0.18, a: 0.06 },
-                disabled: Color { r: 0.38, g: 0.43, b: 0.49, a: 0.38 },
-                dim: Color { r: 0.94, g: 0.95, b: 0.96, a: 0.66 },
-                rim: Color { r: 0.13, g: 0.38, b: 0.82, a: 0.85 },
-                grid_minor: Color { r: 0.30, g: 0.35, b: 0.41, a: 0.09 },
-                grid_major: Color { r: 0.30, g: 0.35, b: 0.41, a: 0.21 },
-                grid_frame: Color { r: 0.25, g: 0.30, b: 0.36, a: 0.42 },
-                grid_frame_inner: Color { r: 0.25, g: 0.30, b: 0.36, a: 0.18 },
+                sheet: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                panel: Color { r: 0.9569, g: 0.9569, b: 0.9569, a: 0.97 },
+                panel_solid: Color { r: 0.9569, g: 0.9569, b: 0.9569, a: 1.0 },
+                border: Color { r: 0.8784, g: 0.8784, b: 0.8784, a: 1.0 },
+                border_dim: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.16 },
+                text: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 1.0 },
+                muted: Color { r: 0.3216, g: 0.3216, b: 0.3216, a: 1.0 },
+                accent: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 1.0 },
+                accent_soft: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.12 },
+                hover: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.07 },
+                disabled: Color { r: 0.3216, g: 0.3216, b: 0.3216, a: 0.38 },
+                dim: Color { r: 1.0, g: 1.0, b: 1.0, a: 0.66 },
+                rim: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.85 },
+                grid_minor: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.06 },
+                grid_major: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.14 },
+                grid_frame: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.32 },
+                grid_frame_inner: Color { r: 0.0863, g: 0.0863, b: 0.0863, a: 0.14 },
                 swatch_outline: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.30 },
             },
+            // Black Grey: the canonical black monochrome palette shared with the website and
+            // installer. Rune colors are LINEAR RGB and get gamma-encoded on output, so these
+            // are the sRGB targets converted to linear:
+            //   #050505 sheet, #111113 panels, #2a2a2c hairlines, #f5f5f5 text,
+            //   #9e9ea2 muted, #fafafa accent, #ff8389 danger.
             ThemeId::BlackGrey => ThemeColors {
                 dark: true,
-                sheet: Color { r: 0.055, g: 0.058, b: 0.065, a: 1.0 },
-                panel: Color { r: 0.095, g: 0.100, b: 0.112, a: 0.97 },
-                panel_solid: Color { r: 0.095, g: 0.100, b: 0.112, a: 1.0 },
-                border: Color { r: 0.52, g: 0.55, b: 0.60, a: 0.78 },
-                border_dim: Color { r: 0.52, g: 0.55, b: 0.60, a: 0.30 },
-                text: Color { r: 0.94, g: 0.95, b: 0.96, a: 1.0 },
-                muted: Color { r: 0.62, g: 0.65, b: 0.70, a: 1.0 },
-                accent: Color { r: 0.82, g: 0.85, b: 0.89, a: 1.0 },
-                accent_soft: Color { r: 0.82, g: 0.85, b: 0.89, a: 0.14 },
-                hover: Color { r: 0.82, g: 0.85, b: 0.89, a: 0.08 },
-                disabled: Color { r: 0.62, g: 0.65, b: 0.70, a: 0.38 },
-                dim: Color { r: 0.020, g: 0.022, b: 0.025, a: 0.70 },
-                rim: Color { r: 0.82, g: 0.85, b: 0.89, a: 0.85 },
-                grid_minor: Color { r: 0.75, g: 0.78, b: 0.82, a: 0.07 },
-                grid_major: Color { r: 0.75, g: 0.78, b: 0.82, a: 0.16 },
-                grid_frame: Color { r: 0.80, g: 0.83, b: 0.87, a: 0.34 },
-                grid_frame_inner: Color { r: 0.80, g: 0.83, b: 0.87, a: 0.15 },
+                sheet: Color { r: 0.001518, g: 0.001518, b: 0.001518, a: 1.0 },
+                panel: Color { r: 0.005605, g: 0.005605, b: 0.006512, a: 1.0 },
+                panel_solid: Color { r: 0.005605, g: 0.005605, b: 0.006512, a: 1.0 },
+                border: Color { r: 0.023153, g: 0.023153, b: 0.025187, a: 1.0 },
+                border_dim: Color { r: 0.913099, g: 0.913099, b: 0.913099, a: 0.16 },
+                text: Color { r: 0.913099, g: 0.913099, b: 0.913099, a: 1.0 },
+                muted: Color { r: 0.341914, g: 0.341914, b: 0.361307, a: 1.0 },
+                accent: Color { r: 0.955973, g: 0.955973, b: 0.955973, a: 1.0 },
+                accent_soft: Color { r: 0.955973, g: 0.955973, b: 0.955973, a: 0.10 },
+                hover: Color { r: 0.955973, g: 0.955973, b: 0.955973, a: 0.06 },
+                disabled: Color { r: 0.341914, g: 0.341914, b: 0.361307, a: 0.38 },
+                dim: Color { r: 0.001518, g: 0.001518, b: 0.001518, a: 0.70 },
+                rim: Color { r: 0.955973, g: 0.955973, b: 0.955973, a: 0.85 },
+                grid_minor: Color { r: 0.913099, g: 0.913099, b: 0.913099, a: 0.03 },
+                grid_major: Color { r: 0.913099, g: 0.913099, b: 0.913099, a: 0.06 },
+                grid_frame: Color { r: 0.913099, g: 0.913099, b: 0.913099, a: 0.20 },
+                grid_frame_inner: Color { r: 0.913099, g: 0.913099, b: 0.913099, a: 0.08 },
                 swatch_outline: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 },
             },
             ThemeId::BlueprintLight => ThemeColors {
@@ -266,11 +298,18 @@ enum AfterCaptureMode {
     SaveDirectly,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WindowPickMode {
+    List,
+    Hover,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Settings {
     theme: ThemeId,
     grid: bool,
     window_shadow: bool,
+    window_pick: WindowPickMode,
     save_target: SaveTargetMode,
     save_dir: Option<PathBuf>,
     clipboard: ClipboardMode,
@@ -280,9 +319,10 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            theme: ThemeId::Blueprint,
+            theme: ThemeId::BlackGrey,
             grid: true,
             window_shadow: true,
+            window_pick: WindowPickMode::List,
             save_target: SaveTargetMode::FixedFolder,
             save_dir: None,
             clipboard: ClipboardMode::ButtonOnly,
@@ -322,6 +362,12 @@ fn load_settings() -> Settings {
                     "theme" => out.theme = ThemeId::from_id(v.trim()),
                     "grid" => out.grid = !matches!(v.trim(), "off" | "false" | "0"),
                     "window_shadow" => out.window_shadow = !matches!(v.trim(), "off" | "false" | "0"),
+                    "window_pick" => {
+                        out.window_pick = match v.trim() {
+                            "hover" => WindowPickMode::Hover,
+                            _ => WindowPickMode::List,
+                        };
+                    }
                     "save_target" => {
                         out.save_target = match v.trim() {
                             "ask" | "picker" => SaveTargetMode::AskEveryTime,
@@ -358,10 +404,14 @@ fn save_settings(settings: &Settings) {
         let _ = std::fs::create_dir_all(dir);
     }
     let text = format!(
-        "theme={}\ngrid={}\nwindow_shadow={}\nsave_target={}\nsave_dir={}\nclipboard={}\nafter_capture={}\n",
+        "theme={}\ngrid={}\nwindow_shadow={}\nwindow_pick={}\nsave_target={}\nsave_dir={}\nclipboard={}\nafter_capture={}\n",
         settings.theme.id(),
         if settings.grid { "on" } else { "off" },
         if settings.window_shadow { "on" } else { "off" },
+        match settings.window_pick {
+            WindowPickMode::List => "list",
+            WindowPickMode::Hover => "hover",
+        },
         match settings.save_target {
             SaveTargetMode::FixedFolder => "fixed",
             SaveTargetMode::AskEveryTime => "ask",
@@ -401,6 +451,7 @@ enum Tool {
     Marker,
     Rect,
     Arrow,
+    Eraser,
 }
 
 #[derive(Clone)]
@@ -453,6 +504,11 @@ struct WindowChoice {
     app_id: String,
     title: String,
     tag: String,
+    /// Physical desktop pixel bounds of the window.
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
 }
 
 struct Crop {
@@ -471,11 +527,15 @@ struct EditorGeom {
 
 type Handles = Arc<Mutex<Vec<(String, OverlayHandle<State>)>>>;
 type OpenSettings = Arc<dyn Fn(&str) + Send + Sync>;
+/// Hands a finished capture to the normal editor window (Windows/macOS): image + display DPI.
+type EditorHandoff = Arc<dyn Fn(ImageBuf, f32) + Send + Sync>;
 
 struct State {
     display_key: String,
     logical: (f32, f32),
     dpi: f32,
+    /// Physical desktop pixel origin of this display (top-left).
+    origin: (i32, i32),
     screen: ImageBuf,
     screen_pixels: Pixels,
     mode: Mode,
@@ -494,6 +554,9 @@ struct State {
     theme: ThemeColors,
     show_grid: bool,
     window_shadow: bool,
+    window_pick: WindowPickMode,
+    hover_window: Option<WindowChoice>,
+    hover_cursor: Option<(i32, i32)>,
     save_mode: SaveTargetMode,
     save_dir: Option<PathBuf>,
     auto_copy: bool,
@@ -507,17 +570,23 @@ struct State {
     lasso_dim_size: (u32, u32),
     window_choices: Vec<WindowChoice>,
     window_error: Option<String>,
+    /// Present on Windows/macOS overlays: hands the capture to the normal editor window.
+    open_editor: Option<EditorHandoff>,
 }
 
 impl State {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         display_key: String,
+        origin: (i32, i32),
         dpi: f32,
         screen: ImageBuf,
         handles: Handles,
         quit: Arc<dyn Fn() + Send + Sync>,
         settings: Settings,
         open_settings: OpenSettings,
+        open_editor: Option<EditorHandoff>,
+        initial_mode: CaptureMode,
     ) -> Self {
         let dpi = if dpi > 0.1 { dpi } else { 1.0 };
         let logical = (screen.w as f32 / dpi, screen.h as f32 / dpi);
@@ -529,14 +598,16 @@ impl State {
         let lasso_dim = Pixels::from_rgba(mask_w, mask_h, dim_rgba);
         let show_grid = settings.grid;
         let window_shadow = settings.window_shadow;
+        let window_pick = settings.window_pick;
         let save_mode = settings.save_target;
         let save_dir = settings.save_dir.clone();
         let auto_copy = settings.clipboard == ClipboardMode::AutoCopy;
         let direct_save = settings.after_capture == AfterCaptureMode::SaveDirectly;
-        State {
+        let mut state = State {
             display_key,
             logical,
             dpi,
+            origin,
             screen,
             screen_pixels,
             mode: Mode::Selecting,
@@ -555,12 +626,15 @@ impl State {
             theme,
             show_grid,
             window_shadow,
+            window_pick,
+            hover_window: None,
+            hover_cursor: None,
             save_mode,
             save_dir,
             auto_copy,
             direct_save,
             open_settings,
-            capture_mode: CaptureMode::Rectangle,
+            capture_mode: initial_mode,
             menu_open: false,
             lasso: Vec::new(),
             lasso_live: LiveShape::new(Shape::new()),
@@ -568,7 +642,12 @@ impl State {
             lasso_dim_size: (mask_w, mask_h),
             window_choices: Vec::new(),
             window_error: None,
+            open_editor,
+        };
+        if initial_mode == CaptureMode::Window {
+            refresh_window_choices(&mut state);
         }
+        state
     }
 }
 
@@ -581,6 +660,7 @@ fn width_for(tool: Tool, size_idx: usize, dpi: f32) -> f32 {
         Tool::Pen => 3.2,
         Tool::Marker => 18.0,
         Tool::Rect | Tool::Arrow => 3.6,
+        Tool::Eraser => 12.0,
     };
     let mult = [0.75_f32, 1.0, 1.5][size_idx.min(2)];
     (base * mult * dpi).max(1.5)
@@ -588,7 +668,9 @@ fn width_for(tool: Tool, size_idx: usize, dpi: f32) -> f32 {
 
 fn editor_geom(w: u32, h: u32, logical: (f32, f32)) -> EditorGeom {
     let (lw, lh) = logical;
-    let top = 96.0_f32;
+    // Top band holds the toolbar (10..54), the meta line (60..74) and the figure tag (84..104),
+    // so the preview always starts at 112 — none of the chrome can overlap the image.
+    let top = 112.0_f32;
     let bottom = 56.0_f32;
     let side = 44.0_f32;
     let avail_w = (lw - side * 2.0).max(60.0);
@@ -803,6 +885,7 @@ fn tool_pen(s: &mut State) { choose_tool(s, Tool::Pen); }
 fn tool_marker(s: &mut State) { choose_tool(s, Tool::Marker); }
 fn tool_rect(s: &mut State) { choose_tool(s, Tool::Rect); }
 fn tool_arrow(s: &mut State) { choose_tool(s, Tool::Arrow); }
+fn tool_eraser(s: &mut State) { choose_tool(s, Tool::Eraser); }
 
 fn choose_tool(s: &mut State, tool: Tool) {
     if tool == Tool::Marker && s.color_idx == 1 {
@@ -838,9 +921,77 @@ fn arrow_geometry(a: &Annotation) -> Option<([f32; 2], [[f32; 2]; 3])> {
     Some((line_end, tri))
 }
 
+fn dist_point_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let abx = b[0] - a[0];
+    let aby = b[1] - a[1];
+    let len2 = abx * abx + aby * aby;
+    if len2 <= 0.0001 {
+        return ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt();
+    }
+    let t = (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2).clamp(0.0, 1.0);
+    let cx = a[0] + abx * t;
+    let cy = a[1] + aby * t;
+    ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()
+}
+
+/// True when an eraser circle at capture-pixel point p touches the annotation's stroke.
+fn annotation_hit(a: &Annotation, p: [f32; 2], radius: f32) -> bool {
+    let pad = a.width_px * 0.5 + radius;
+    match a.tool {
+        Tool::Pen | Tool::Marker => {
+            if a.points.len() == 1 {
+                dist_point_segment(p, a.points[0], a.points[0]) <= pad
+            } else {
+                a.points.windows(2).any(|w| dist_point_segment(p, w[0], w[1]) <= pad)
+            }
+        }
+        Tool::Rect => {
+            if a.points.len() < 2 {
+                return false;
+            }
+            let p0 = a.points[0];
+            let p1 = *a.points.last().unwrap();
+            let corners = [[p0[0], p0[1]], [p1[0], p0[1]], [p1[0], p1[1]], [p0[0], p1[1]]];
+            (0..4).any(|i| dist_point_segment(p, corners[i], corners[(i + 1) % 4]) <= pad)
+        }
+        Tool::Arrow => {
+            if let Some((line_end, tri)) = arrow_geometry(a) {
+                dist_point_segment(p, a.points[0], line_end) <= pad
+                    || (0..3).any(|i| dist_point_segment(p, tri[i], tri[(i + 1) % 3]) <= pad)
+            } else {
+                false
+            }
+        }
+        Tool::Eraser => false,
+    }
+}
+
+fn erase_annotations_at(s: &mut State, p: [f32; 2], radius: f32) {
+    let mut kept = Vec::with_capacity(s.annotations.len());
+    let mut removed = Vec::new();
+    for a in s.annotations.drain(..) {
+        if annotation_hit(&a, p, radius) {
+            removed.push(a);
+        } else {
+            kept.push(a);
+        }
+    }
+    s.annotations = kept;
+    for a in removed {
+        s.redo.push(a);
+    }
+    s.active = None;
+}
+
 fn annotations_shape(s: &State) -> Shape {
+    annotations_shape_at(s, s.logical)
+}
+
+/// Builds the live ink overlay for a given editor body size. The windowed editor passes its
+/// actual body size here so annotations line up with the scaled preview while drawing.
+fn annotations_shape_at(s: &State, logical: (f32, f32)) -> Shape {
     let Some(crop) = &s.crop else { return Shape::new() };
-    let g = editor_geom(crop.img.w, crop.img.h, s.logical);
+    let g = editor_geom(crop.img.w, crop.img.h, logical);
     let mut shape = Shape::new();
     for a in &s.annotations {
         let alpha = if a.tool == Tool::Marker { 0.36 } else { 1.0 };
@@ -870,6 +1021,7 @@ fn annotations_shape(s: &State) -> Shape {
                     shape = shape.fill(tri.to_vec(), color);
                 }
             }
+            Tool::Eraser => {}
         }
     }
     shape.view_box(crop.img.w as f32, crop.img.h as f32)
@@ -919,6 +1071,7 @@ fn render_png(s: &State) -> Result<Vec<u8>, String> {
                     }
                 }
             }
+            Tool::Eraser => {}
             Tool::Arrow => {
                 if let Some((line_end, tri)) = arrow_geometry(a) {
                     let mut pb = tiny_skia::PathBuilder::new();
@@ -1193,6 +1346,8 @@ fn begin_editor_with_image(s: &mut State, img: ImageBuf, tx: &mut Tx) {
     s.lasso_live.set(Shape::new());
     update_lasso_dim(s);
     s.window_error = None;
+    s.hover_window = None;
+    s.hover_cursor = None;
     s.menu_open = false;
     s.mode = Mode::Editing;
     s.status = None;
@@ -1205,12 +1360,16 @@ fn begin_editor_with_image(s: &mut State, img: ImageBuf, tx: &mut Tx) {
             return;
         }
         // Direct save failed: fall back to the editor instead of losing the capture.
-        hide_peers_and_focus(s);
-        tx.instant();
-        return;
-    }
-    if s.auto_copy {
+    } else if s.auto_copy {
         copy_action(s);
+    }
+    // Windows/macOS: hand the capture to a normal resizable editor window and hide the overlays.
+    if let Some(open) = s.open_editor.clone() {
+        if let Some(crop) = &s.crop {
+            open(crop.img.clone(), s.dpi);
+            tx.instant();
+            return;
+        }
     }
     hide_peers_and_focus(s);
     tx.instant();
@@ -1225,9 +1384,67 @@ fn select_capture_mode(s: &mut State, mode: CaptureMode) {
     s.lasso_live.set(Shape::new());
     update_lasso_dim(s);
     s.window_error = None;
-    if mode == CaptureMode::Window {
+    s.hover_window = None;
+    s.hover_cursor = None;
+    if mode == CaptureMode::Window && s.window_pick == WindowPickMode::List {
         refresh_window_choices(s);
     }
+}
+
+/// While Window mode uses the hover picker, follows the pointer: maps the overlay point to a
+/// physical desktop pixel and highlights the topmost real window underneath, if any.
+fn update_window_hover(s: &mut State, x: f32, y: f32, tx: &mut Tx) {
+    if s.mode != Mode::Selecting || s.capture_mode != CaptureMode::Window || s.window_pick != WindowPickMode::Hover {
+        return;
+    }
+    // The top bar, its open mode menu and the hover hint are wew's own chrome, not targets.
+    if s.menu_open || y < 96.0 {
+        if s.hover_window.take().is_some() || s.hover_cursor.take().is_some() {
+            tx.instant();
+        }
+        return;
+    }
+    let px = s.origin.0 + (x * s.dpi).round() as i32;
+    let py = s.origin.1 + (y * s.dpi).round() as i32;
+    if s.hover_cursor == Some((px, py)) {
+        return;
+    }
+    s.hover_cursor = Some((px, py));
+    match platform::window_at_point(px, py) {
+        Ok(found) => {
+            let changed = s.hover_window.as_ref().map(|w| w.id) != found.as_ref().map(|w| w.id);
+            let had_error = s.window_error.take().is_some();
+            s.hover_window = found;
+            if changed || had_error {
+                tx.instant();
+            }
+        }
+        Err(e) => {
+            let changed = s.hover_window.take().is_some() || s.window_error.as_deref() != Some(e.as_str());
+            s.window_error = Some(e);
+            if changed {
+                tx.instant();
+            }
+        }
+    }
+}
+
+/// Maps a hovered window's physical desktop bounds into this overlay's logical points, clipped
+/// to the overlay. Returns None when the window is entirely on another display.
+fn window_overlay_rect(choice: &WindowChoice, origin: (i32, i32), dpi: f32, logical: (f32, f32)) -> Option<[f32; 4]> {
+    let dpi = if dpi > 0.1 { dpi } else { 1.0 };
+    let x0 = (choice.x - origin.0) as f32 / dpi;
+    let y0 = (choice.y - origin.1) as f32 / dpi;
+    let x1 = x0 + choice.w as f32 / dpi;
+    let y1 = y0 + choice.h as f32 / dpi;
+    let cx0 = x0.max(0.0).min(logical.0);
+    let cy0 = y0.max(0.0).min(logical.1);
+    let cx1 = x1.max(0.0).min(logical.0);
+    let cy1 = y1.max(0.0).min(logical.1);
+    if cx1 - cx0 < 2.0 || cy1 - cy0 < 2.0 {
+        return None;
+    }
+    Some([cx0, cy0, cx1 - cx0, cy1 - cy0])
 }
 
 fn begin_editor(s: &mut State, rect_view: Option<[f32; 4]>, tx: &mut Tx) {
@@ -1337,6 +1554,20 @@ fn on_select_drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
     let clamp_pt = |x: f32, y: f32| [x.clamp(0.0, lw), y.clamp(0.0, lh)];
     let mode = s.capture_mode;
     if mode == CaptureMode::Window {
+        if s.window_pick != WindowPickMode::Hover {
+            return;
+        }
+        match d.phase {
+            Phase::Down => request_self_keys(s),
+            Phase::Move => update_window_hover(s, d.x, d.y, tx),
+            Phase::Up => {
+                let p = clamp_pt(d.x, d.y);
+                update_window_hover(s, p[0], p[1], tx);
+                if let Some(choice) = s.hover_window.clone() {
+                    pick_window_choice(s, choice.id, tx);
+                }
+            }
+        }
         return;
     }
     match d.phase {
@@ -1400,10 +1631,16 @@ fn on_select_drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
                         let y = start[1].min(p[1]);
                         let w = (p[0] - start[0]).abs();
                         let h = (p[1] - start[1]).abs();
-                        if w >= 8.0 && h >= 8.0 {
+                        // Any real drag (width > 0 and height > 0) is a valid snip, even a
+                        // 1-pixel slice. Only a click with no movement clears the selection.
+                        if w > 0.0 && h > 0.0 {
                             begin_editor(s, Some([x, y, w, h]), tx);
                         } else {
-                            begin_editor(s, None, tx);
+                            // A single click in Rectangle mode just clears the selection; it
+                            // must not capture the whole display. Use Enter for full screen.
+                            s.sel_start = None;
+                            s.sel_rect = None;
+                            tx.instant();
                         }
                     }
                 }
@@ -1434,13 +1671,29 @@ fn on_select_drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
 }
 
 fn on_editor_drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
-    let Some((cw, ch, g)) = s.crop.as_ref().map(|c| (c.img.w, c.img.h, editor_geom(c.img.w, c.img.h, s.logical))) else { return };
+    on_editor_drag_at(s, d, tx, s.logical);
+}
+
+fn on_editor_drag_at(s: &mut State, d: &mut rune::Drag, tx: &mut Tx, logical: (f32, f32)) {
+    let Some((cw, ch, g)) = s.crop.as_ref().map(|c| (c.img.w, c.img.h, editor_geom(c.img.w, c.img.h, logical))) else { return };
     let point = |x: f32, y: f32| -> [f32; 2] {
         [
             (x / g.fit).clamp(0.0, (cw.saturating_sub(1)) as f32),
             (y / g.fit).clamp(0.0, (ch.saturating_sub(1)) as f32),
         ]
     };
+    // The eraser removes whole annotations that the pointer touches; erased items go onto the
+    // redo stack so Undo brings them back.
+    if s.tool == Tool::Eraser {
+        if matches!(d.phase, Phase::Down | Phase::Move) {
+            let p = point(d.x, d.y);
+            let radius = width_for(Tool::Eraser, s.size_idx, s.dpi) * 0.75 + 3.0 * s.dpi;
+            erase_annotations_at(s, p, radius);
+            s.status = None;
+            tx.instant();
+        }
+        return;
+    }
     match d.phase {
         Phase::Down => {
             let p = point(d.x, d.y);
@@ -1479,6 +1732,7 @@ fn on_editor_drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
                         a.points[last] = p;
                     }
                 }
+                Tool::Eraser => {}
             }
             if d.phase == Phase::Up {
                 let remove = if d.cancelled() {
@@ -1513,13 +1767,6 @@ fn on_editor_drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
 
 fn tint(c: Color, scale: f32) -> Color {
     Color { a: c.a * scale, ..c }
-}
-
-fn dim_rect(key: &str, x: f32, y: f32, w: f32, h: f32, color: Color) -> Option<El> {
-    if w <= 0.5 || h <= 0.5 {
-        return None;
-    }
-    Some(el().key(key.to_owned()).pin(Some(x), Some(y), None, None).size(w, h).fill(color))
 }
 
 fn blueprint_grid(w: f32, h: f32, strength: f32, th: ThemeColors) -> Shape {
@@ -1566,7 +1813,7 @@ fn blueprint_grid(w: f32, h: f32, strength: f32, th: ThemeColors) -> Shape {
 
 fn mode_hint(mode: CaptureMode) -> &'static str {
     match mode {
-        CaptureMode::Rectangle => "DRAG TO SNIP  //  CLICK: FULL SCREEN  //  ESC / RIGHT-CLICK: CANCEL",
+        CaptureMode::Rectangle => "DRAG TO SNIP  //  ENTER: FULL SCREEN  //  ESC / RIGHT-CLICK: CANCEL",
         CaptureMode::Window => "PICK A WINDOW  //  CAPTURE BY WINDOW  //  ESC / RIGHT-CLICK: CANCEL",
         CaptureMode::Fullscreen => "CLICK OR ENTER: CAPTURE THIS DISPLAY  //  ESC / RIGHT-CLICK: CANCEL",
         CaptureMode::Freeform => "DRAW A LOOP AROUND THE AREA  //  ESC / RIGHT-CLICK: CANCEL",
@@ -1708,8 +1955,11 @@ fn selection_view(s: &State) -> El {
     let lw = s.logical.0;
     let lh = s.logical.1;
     let th = s.theme;
-    let mut stage = el().key("stage").w_full().h_full().hit().cursor(Cursor::Crosshair)
+    let hover_picking = s.capture_mode == CaptureMode::Window && s.window_pick == WindowPickMode::Hover;
+    let mut stage = el().key("stage").w_full().h_full().hit()
+        .cursor(if hover_picking { Cursor::Pointer } else { Cursor::Crosshair })
         .on_drag(on_select_drag)
+        .on_pointer_move_local(|s: &mut State, p, tx| update_window_hover(s, p.window_x, p.window_y, tx))
         .on_secondary_press(|s: &mut State, _p, _tx| (s.quit)())
         .child(el().key("screen").pin(Some(0.0), Some(0.0), None, None).size(lw, lh).pixels(&s.screen_pixels));
     let grid = || canvas(blueprint_grid(lw, lh, 0.85, th)).key("bp-grid").pin(Some(0.0), Some(0.0), None, None).size(lw, lh);
@@ -1718,21 +1968,8 @@ fn selection_view(s: &State) -> El {
     let mut dragging = false;
     match s.capture_mode {
         CaptureMode::Rectangle => {
-            if let Some([x, y, w, h]) = s.sel_rect {
-                for child in [
-                    dim_rect("dim-top", 0.0, 0.0, lw, y, th.dim),
-                    dim_rect("dim-bottom", 0.0, y + h, lw, lh - (y + h), th.dim),
-                    dim_rect("dim-left", 0.0, y, x, h, th.dim),
-                    dim_rect("dim-right", x + w, y, lw - (x + w), h, th.dim),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    stage = stage.child(child);
-                }
-            } else {
-                stage = stage.child(el().key("dim-full").pin(Some(0.0), Some(0.0), None, None).size(lw, lh).fill(th.dim));
-            }
+            // No tint over the frozen screenshot: the user must see the real screen colours
+            // while choosing a region. Only the outline, handles and size badge are drawn.
             if s.show_grid {
                 stage = stage.child(grid());
             }
@@ -1740,26 +1977,57 @@ fn selection_view(s: &State) -> El {
                 if w > 1.0 && h > 1.0 {
                     dragging = true;
                     stage = stage.child(el().key("selection").pin(Some(x), Some(y), None, None).size(w, h).border(2.0, th.accent));
-                    for (i, (hx, hy)) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].into_iter().enumerate() {
-                        stage = stage.child(
-                            el().key(format!("handle-{i}")).pin(Some(hx - 4.5), Some(hy - 4.5), None, None)
-                                .size(9.0, 9.0).fill(th.sheet).border(1.5, th.accent),
-                        );
+                    // Corner handles are hidden on very thin selections so they do not pile
+                    // up on top of each other (and on top of the size badge).
+                    if w >= 24.0 && h >= 24.0 {
+                        for (i, (hx, hy)) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].into_iter().enumerate() {
+                            stage = stage.child(
+                                el().key(format!("handle-{i}")).pin(Some(hx - 4.5), Some(hy - 4.5), None, None)
+                                    .size(9.0, 9.0).fill(th.sheet).border(1.5, th.accent),
+                            );
+                        }
                     }
                     stage = stage.child(size_badge_at(x, y, w, h, lw, lh, sx, sy, th));
                 }
             }
         }
-        CaptureMode::Fullscreen | CaptureMode::Window => {
-            stage = stage.child(el().key("dim-full").pin(Some(0.0), Some(0.0), None, None).size(lw, lh).fill(th.dim));
+        CaptureMode::Fullscreen => {
             if s.show_grid {
                 stage = stage.child(grid());
             }
         }
+        CaptureMode::Window => {
+            if s.show_grid {
+                stage = stage.child(grid());
+            }
+            if s.window_pick == WindowPickMode::Hover {
+                if let Some(choice) = &s.hover_window {
+                    if let Some([x, y, w, h]) = window_overlay_rect(choice, s.origin, s.dpi, s.logical) {
+                        stage = stage.child(
+                            el().key("hover-window").pin(Some(x), Some(y), None, None).size(w, h).border(2.0, th.accent),
+                        );
+                        let label = format!("{}  //  CLICK TO CAPTURE", choice.app_id.to_uppercase());
+                        let badge_w = (label.chars().count() as f32 * 7.4 + 24.0).clamp(140.0, 460.0);
+                        let by = if y >= 40.0 {
+                            y - 34.0
+                        } else if y + h + 40.0 <= lh {
+                            y + h + 6.0
+                        } else {
+                            y + 6.0
+                        };
+                        let bx = x.min((lw - badge_w - 8.0).max(8.0)).max(8.0);
+                        stage = stage.child(
+                            el().key("hover-window-label").pin(Some(bx), Some(by), None, None).h(28.0).px(10.0).center()
+                                .fill(th.panel_solid).border(1.0, th.accent)
+                                .child(text(label).font(type_::LABEL).color(th.accent)),
+                        );
+                    }
+                }
+            }
+        }
         CaptureMode::Freeform => {
-            // Live dim mask (transparent inside the loop) + live outline: both update with
-            // Tx::live_only() while drawing, so pointer moves never rebuild the view or grid.
-            stage = stage.child(el().key("lasso-dim").pin(Some(0.0), Some(0.0), None, None).size(lw, lh).pixels(&s.lasso_dim));
+            // Only the live loop outline: no dim mask, so the frozen screenshot keeps its
+            // true colours while drawing.
             if s.show_grid {
                 stage = stage.child(grid());
             }
@@ -1770,14 +2038,22 @@ fn selection_view(s: &State) -> El {
     let hide_bar = dragging && matches!(s.capture_mode, CaptureMode::Rectangle);
     let mut root = el().key("select-root").w_full().h_full().child(stage);
     if s.capture_mode == CaptureMode::Window {
-        root = root.child(window_panel(s));
+        if s.window_pick == WindowPickMode::List {
+            root = root.child(window_panel(s));
+        } else if !s.menu_open {
+            root = root.child(
+                row().key("hover-hint-wrap").pin(Some(0.0), Some(66.0), None, None).w(lw).justify_center().items_start()
+                    .child(el().key("hover-hint").h(28.0).px(10.0).center().fill(th.panel_solid).border(1.0, th.border)
+                        .child(text("HOVER OVER A WINDOW  //  CLICK TO CAPTURE  //  ESC: CANCEL").font(type_::LABEL).color(th.text))),
+            );
+        }
     }
     if !hide_bar {
         root = root.child(selection_top_bar(s));
     }
     root.child(
         row().key("selection-meta").pin(Some(0.0), Some(30.0), None, None).w(lw).px(26.0).items_center().justify_between()
-            .child(text("WEW // SELECT-01").font(type_::LABEL).color(th.muted))
+            .child(text("WEW // SELECT").font(type_::LABEL).color(th.muted))
             .child(text(grid_label.to_owned()).font(type_::LABEL).color(th.muted)),
     )
 }
@@ -1840,6 +2116,7 @@ fn toolbar(s: &State) -> El {
         .child(toolbar_button("tool-marker", "MARKER", s.tool == Tool::Marker, true, th, tool_marker))
         .child(toolbar_button("tool-rect", "RECT", s.tool == Tool::Rect, true, th, tool_rect))
         .child(toolbar_button("tool-arrow", "ARROW", s.tool == Tool::Arrow, true, th, tool_arrow))
+        .child(toolbar_button("tool-eraser", "ERASER", s.tool == Tool::Eraser, true, th, tool_eraser))
         .child(sep(th));
     for i in 0..PALETTE.len() {
         bar = bar.child(color_dot(i, s.color_idx == i, th));
@@ -1897,7 +2174,7 @@ fn editor_view(s: &State) -> El {
         .child(el().key("editor-pixels").pin(Some(0.0), Some(0.0), None, None).size(g.dw, g.dh).pixels(&crop.pixels))
         .child(canvas(ink).key("editor-ink").pin(Some(0.0), Some(0.0), None, None).size(g.dw, g.dh));
     let fig = format!("FIG.01 // {} x {} PX // {} OPS", crop.img.w, crop.img.h, s.annotations.len());
-    let fig_y = (g.oy - 26.0).max(74.0);
+    let fig_y = (g.oy - 26.0).max(84.0);
     let footer = if let Some(status) = &s.status {
         format!("STATUS // {status}")
     } else {
@@ -1919,8 +2196,7 @@ fn editor_view(s: &State) -> El {
     }
     root = root
         .child(
-            row().key("editor-meta").pin(Some(0.0), Some(30.0), None, None).w(lw).px(26.0).items_center().justify_between()
-                .child(text("WEW // BLUEPRINT-01").font(type_::LABEL).color(th.muted))
+            row().key("editor-grid-meta").pin(None, Some(10.0), Some(26.0), None).h(44.0).items_center()
                 .child(text(grid_label).font(type_::LABEL).color(th.muted)),
         )
         .child(el().key("fig-tag").pin(Some(g.ox), Some(fig_y), None, None).h(20.0).px(6.0).center()
@@ -1934,7 +2210,7 @@ fn editor_view(s: &State) -> El {
         .child(corner_mark("mark-tr", g.ox + g.dw + 3.5, g.oy - 8.5, th))
         .child(corner_mark("mark-bl", g.ox - 8.5, g.oy + g.dh + 3.5, th))
         .child(corner_mark("mark-br", g.ox + g.dw + 3.5, g.oy + g.dh + 3.5, th))
-        .child(row().key("toolbar-wrap").pin(Some(0.0), Some(18.0), None, None).w(lw).justify_center().items_center().child(toolbar(s)));
+        .child(row().key("toolbar-wrap").pin(Some(0.0), Some(10.0), None, None).w(lw).justify_center().items_center().child(toolbar(s)));
     root = root.child(row().key("footer-wrap").pin(Some(0.0), Some(lh - 42.0), None, None).w(lw).justify_center().items_center().child(footer_el));
     root
 }
@@ -2009,6 +2285,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     "m" | "h" => { choose_tool(s, Tool::Marker); true }
                     "r" => { choose_tool(s, Tool::Rect); true }
                     "a" => { choose_tool(s, Tool::Arrow); true }
+                    "e" => { choose_tool(s, Tool::Eraser); true }
                     _ => false,
                 }
             } else {
@@ -2024,6 +2301,9 @@ struct Host {
     app: AppHandle<Host>,
     window: Arc<Mutex<Option<WindowHandle>>>,
     suspended: Arc<Mutex<Option<String>>>,
+    /// State of the normal editor window (Windows/macOS), when a capture is being edited.
+    editor: Arc<Mutex<Option<Box<State>>>>,
+    editor_window: Arc<Mutex<Option<WindowHandle>>>,
 }
 
 impl Host {
@@ -2042,6 +2322,12 @@ impl Host {
     fn toggle_window_shadow(&mut self) {
         let mut settings = self.settings.lock().unwrap().clone();
         settings.window_shadow = !settings.window_shadow;
+        self.apply_settings(settings);
+    }
+
+    fn set_window_pick(&mut self, mode: WindowPickMode) {
+        let mut settings = self.settings.lock().unwrap().clone();
+        settings.window_pick = mode;
         self.apply_settings(settings);
     }
 
@@ -2094,6 +2380,7 @@ impl Host {
         let theme = settings.theme.colors();
         let show_grid = settings.grid;
         let window_shadow = settings.window_shadow;
+        let window_pick = settings.window_pick;
         let save_mode = settings.save_target;
         let save_dir = settings.save_dir.clone();
         let auto_copy = settings.clipboard == ClipboardMode::AutoCopy;
@@ -2105,6 +2392,14 @@ impl Host {
                     s.theme = theme;
                     s.show_grid = show_grid;
                     s.window_shadow = window_shadow;
+                    if s.window_pick != window_pick {
+                        s.hover_window = None;
+                        s.hover_cursor = None;
+                        s.window_pick = window_pick;
+                        if s.mode == Mode::Selecting && s.capture_mode == CaptureMode::Window && window_pick == WindowPickMode::List {
+                            refresh_window_choices(s);
+                        }
+                    }
                     s.save_mode = save_mode;
                     s.save_dir = save_dir.clone();
                     s.auto_copy = auto_copy;
@@ -2114,15 +2409,136 @@ impl Host {
                 });
             }
         }
+        if let Ok(mut slot) = self.editor.lock() {
+            if let Some(s) = slot.as_mut() {
+                s.theme = theme;
+                s.show_grid = show_grid;
+                s.window_shadow = window_shadow;
+                s.save_mode = save_mode;
+                s.save_dir = save_dir;
+                s.auto_copy = auto_copy;
+                s.direct_save = direct_save;
+                update_lasso_dim(s);
+            }
+        }
     }
 
-    /// Restores the suspended snip overlay, or quits when settings was opened standalone.
+    /// Runs a mutation on the editor window state and schedules a repaint.
+    fn editor_update(&mut self, tx: &mut Tx, f: impl FnOnce(&mut State, &mut Tx)) {
+        let mut changed = false;
+        if let Ok(mut slot) = self.editor.lock() {
+            if let Some(s) = slot.as_mut() {
+                f(s, tx);
+                changed = true;
+            }
+        }
+        if changed {
+            tx.instant();
+        }
+    }
+
+    /// Opens the normal editor window with a freshly captured image and hides the overlays.
+    fn open_editor(&mut self, img: ImageBuf, dpi: f32) {
+        let settings = self.settings.lock().unwrap().clone();
+        let quit_handle = self.app.clone();
+        let quit: Arc<dyn Fn() + Send + Sync> = Arc::new(move || quit_handle.quit());
+        let noop_settings: OpenSettings = Arc::new(|_| {});
+        let mut state = State::new(
+            "editor".to_owned(),
+            (0, 0),
+            dpi,
+            img.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+            quit,
+            settings,
+            noop_settings,
+            None,
+            CaptureMode::Rectangle,
+        );
+        state.crop = Some(Crop { pixels: Pixels::from_rgba(img.w, img.h, img.rgba.clone()), img: img.clone() });
+        state.mode = Mode::Editing;
+        if let Ok(mut slot) = self.editor.lock() {
+            *slot = Some(Box::new(state));
+        }
+        if let Ok(handles) = self.overlays.lock() {
+            for (_, handle) in handles.iter() {
+                handle.hide();
+            }
+        }
+        let scale = if dpi > 0.1 { dpi } else { 1.0 };
+        let img_w = img.w as f32 / scale;
+        let img_h = img.h as f32 / scale;
+        let titlebar = if CUSTOM_EDITOR_TITLEBAR { EDITOR_TITLEBAR_HEIGHT } else { 0.0 };
+        let window = self.editor_window.lock().ok().and_then(|w| w.clone());
+        if let Some(window) = window {
+            // Editor minimum = 50% of the display width and 60% of the display height (logical
+            // points), clamped to the monitor's usable work area so it always fits the screen.
+            let (disp_w, disp_h, avail_w, avail_h) = window
+                .display()
+                .map(|d| {
+                    let s = if d.scale > 0.1 { d.scale as f32 } else { 1.0 };
+                    let ((_, _), (w, h)) = d.work_area();
+                    (
+                        d.size.0 as f32 / s,
+                        d.size.1 as f32 / s,
+                        (w as f32 / s - 24.0).max(320.0),
+                        (h as f32 / s - 24.0).max(240.0),
+                    )
+                })
+                .unwrap_or((1920.0, 1080.0, 1872.0, 1000.0));
+            let min_w = (disp_w * EDITOR_MIN_WIDTH_FRAC).min(avail_w).max(avail_w.min(480.0));
+            let hard_h = (EDITOR_HARD_MIN_BODY_HEIGHT + titlebar).min(avail_h);
+            let min_h = (disp_h * EDITOR_MIN_HEIGHT_FRAC + titlebar).min(avail_h).max(hard_h);
+            window.set_size_limits(Some((min_w, min_h)), None);
+            // Open at the capture's natural size (plus chrome), between the minimum and a
+            // comfortable share of the display; large captures are scaled down by the editor.
+            let max_w = (disp_w * 0.75).max(min_w).min(avail_w);
+            let max_h = (disp_h * 0.85).max(min_h).min(avail_h);
+            let width = (img_w + 200.0).clamp(min_w, max_w);
+            let height = (img_h + 190.0 + titlebar).clamp(min_h, max_h);
+            window.resize_instant((width, height));
+            window.center();
+            window.open();
+            window.focus();
+        }
+    }
+
+    /// Closes the editor window and exits wew (the overlays are already hidden).
+    fn close_editor(&mut self) {
+        if let Ok(mut slot) = self.editor.lock() {
+            *slot = None;
+        }
+        self.app.quit();
+    }
+
+    /// Opens the settings window from the editor window, suspending the editor until it closes.
+    fn open_settings_from_editor(&mut self) {
+        if let Some(window) = self.editor_window.lock().ok().and_then(|w| w.clone()) {
+            window.hide();
+        }
+        if let Ok(mut slot) = self.suspended.lock() {
+            *slot = Some(EDITOR_SUSPEND_KEY.to_owned());
+        }
+        if let Some(window) = self.window.lock().ok().and_then(|w| w.clone()) {
+            window.open();
+            window.focus();
+        }
+    }
+
+    /// Restores the suspended editor window or snip overlay, or quits when settings was opened
+    /// standalone.
     fn dismiss_settings(&mut self) {
         let has_overlays = self.overlays.lock().map(|h| !h.is_empty()).unwrap_or(false);
-        if has_overlays {
+        let has_editor = self.editor.lock().map(|e| e.is_some()).unwrap_or(false);
+        if has_overlays || has_editor {
             let suspended = self.suspended.lock().ok().and_then(|mut slot| slot.take());
             if let Some(key) = suspended {
-                if let Ok(handles) = self.overlays.lock() {
+                if key == EDITOR_SUSPEND_KEY {
+                    if let Some(window) = self.editor_window.lock().ok().and_then(|w| w.clone()) {
+                        window.open();
+                        window.focus();
+                    }
+                } else if let Ok(handles) = self.overlays.lock() {
                     for (k, handle) in handles.iter() {
                         if k == &key {
                             handle.show();
@@ -2137,11 +2553,12 @@ impl Host {
     }
 
     /// In-app CLOSE button / Esc path: WindowHandle::close() skips on_close_request, so restore
-    /// the overlay here and hide the retained settings window ourselves.
+    /// the overlay/editor here and hide the retained settings window ourselves.
     fn close_window(&mut self) {
         let has_overlays = self.overlays.lock().map(|h| !h.is_empty()).unwrap_or(false);
+        let has_editor = self.editor.lock().map(|e| e.is_some()).unwrap_or(false);
         self.dismiss_settings();
-        if has_overlays {
+        if has_overlays || has_editor {
             let window = self.window.lock().ok().and_then(|w| w.clone());
             if let Some(window) = window {
                 window.hide();
@@ -2169,7 +2586,7 @@ fn host_view(_: &Host, _: &mut Cx<Host>) -> El {
 }
 
 fn host_spec() -> AppSpec<Host> {
-    let mut spec = AppSpec::new("wew", (1.0, 1.0), || unreachable!(), host_view);
+    let mut spec = AppSpec::new("Wew", (1.0, 1.0), || unreachable!(), host_view);
     spec.fonts = &[GEIST_MONO];
     spec.families = ("Geist Mono", "Geist Mono");
     spec
@@ -2219,7 +2636,7 @@ fn theme_card(theme: ThemeId, current: ThemeId, show_grid: bool) -> El {
     let selected = theme == current;
     el().key(format!("theme-{}", theme.id())).hit().focusable(true).role("radio")
         .label(format!("{} theme", theme.label())).checked(selected)
-        .grow(1.0).min_w(0.0).h(92.0).padding(10.0).gap(10.0).items_center()
+        .w(0.0).grow(1.0).min_w(0.0).h(92.0).padding(10.0).gap(10.0).items_center()
         .fill(if selected { colors.accent_soft } else { colors.panel })
         .border(if selected { 2.0 } else { 1.0 }, if selected { colors.accent } else { colors.border_dim })
         .hover(if selected { colors.accent_soft } else { colors.hover })
@@ -2248,11 +2665,13 @@ fn opt_after_editor(h: &mut Host) { h.set_after_capture(AfterCaptureMode::OpenEd
 fn opt_after_save(h: &mut Host) { h.set_after_capture(AfterCaptureMode::SaveDirectly); }
 fn opt_clip_auto(h: &mut Host) { h.set_clipboard_mode(ClipboardMode::AutoCopy); }
 fn opt_clip_button(h: &mut Host) { h.set_clipboard_mode(ClipboardMode::ButtonOnly); }
+fn opt_pick_list(h: &mut Host) { h.set_window_pick(WindowPickMode::List); }
+fn opt_pick_hover(h: &mut Host) { h.set_window_pick(WindowPickMode::Hover); }
 
 fn option_card(key: &str, title: &str, desc: &str, selected: bool, th: ThemeColors, action: fn(&mut Host)) -> El {
     col().key(key.to_owned()).hit().focusable(true).role("radio")
         .label(format!("{title}: {desc}")).checked(selected)
-        .grow(1.0).min_w(0.0).padding(10.0).gap(4.0)
+        .w(0.0).grow(1.0).min_w(0.0).padding(10.0).gap(4.0)
         .fill(if selected { th.accent_soft } else { th.panel })
         .border(if selected { 2.0 } else { 1.0 }, if selected { th.accent } else { th.border_dim })
         .hover(if selected { th.accent_soft } else { th.hover })
@@ -2264,18 +2683,320 @@ fn option_card(key: &str, title: &str, desc: &str, selected: bool, th: ThemeColo
         .child(text(desc.to_owned()).font(type_::LABEL).color(th.muted).wrap())
 }
 
-fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
+
+fn editor_window_on_key(h: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Ok(mut slot) = h.editor.lock() {
+        if let Some(s) = slot.as_mut() {
+            return on_key(s, ev, tx);
+        }
+    }
+    false
+}
+
+fn editor_window_on_close_request(h: &mut Host, _tx: &mut Tx) -> CloseResponse {
+    h.close_editor();
+    CloseResponse::Close
+}
+
+/// Saves the editor-window capture. The ask-every-time path registers a Host-typed file dialog
+/// callback because the dialog belongs to the editor window, not the overlay.
+fn host_save_action(h: &mut Host, tx: &mut Tx) {
+    let (save_mode, save_dir) = match h.editor.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(s) => (s.save_mode, s.save_dir.clone()),
+            None => return,
+        },
+        Err(_) => return,
+    };
+    if save_mode == SaveTargetMode::AskEveryTime {
+        let mut options = FileDialogOptions::default();
+        options.title = "Save screenshot".into();
+        let preferred = save_dir.filter(|_| save_mode == SaveTargetMode::FixedFolder).unwrap_or_else(screenshots_dir);
+        options.directory = preferred.is_dir().then_some(preferred);
+        options.file_name = Some(timestamp_name());
+        options = options.filter("PNG image", &["png"]);
+        tx.save_file(options, |host: &mut Host, result, _tx| {
+            if let Ok(mut slot) = host.editor.lock() {
+                if let Some(s) = slot.as_mut() {
+                    match result {
+                        Ok(Some(mut path)) => {
+                            if path.extension().and_then(|e| e.to_str()).is_none() {
+                                path.set_extension("png");
+                            }
+                            match render_png(s) {
+                                Ok(png) => save_png_to_exact(s, &path, &png),
+                                Err(e) => s.status = Some(format!("Save failed: {e}")),
+                            }
+                        }
+                        Ok(None) => s.status = Some("Save canceled".to_owned()),
+                        Err(e) => s.status = Some(format!("Save dialog unavailable: {e}")),
+                    }
+                }
+            }
+        });
+    } else {
+        h.editor_update(tx, save_action_tx);
+    }
+}
+
+fn host_toolbar_button(
+    key: &str,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    th: ThemeColors,
+    action: impl Fn(&mut Host, &mut Tx) + 'static,
+) -> El {
+    let fg = if !enabled { th.disabled } else if selected { th.accent } else { th.text };
+    el().key(key.to_owned()).hit().focusable(true).role("button").label(label.to_owned())
+        .h(32.0).px(9.0).center()
+        .fill(if selected { th.accent_soft } else { CLEAR })
+        .border(1.0, if selected { th.accent } else { CLEAR })
+        .hover(if selected { th.accent_soft } else { th.hover })
+        .cursor(Cursor::Pointer)
+        .on_press(move |h: &mut Host, tx: &mut Tx| {
+            if enabled {
+                action(h, tx);
+            }
+        })
+        .child(text(label.to_owned()).font(type_::LABEL).color(fg))
+}
+
+/// Editor toolbar for the normal editor window; its handlers live on Host.
+fn host_toolbar(s: &State, th: ThemeColors) -> El {
+    let mut bar = row().key("toolbar").items_center().gap(4.0).padding(6.0)
+        .fill(th.panel).border(1.0, th.border);
+    let pick_tool = |tool: Tool| move |h: &mut Host, tx: &mut Tx| {
+        h.editor_update(tx, move |s, _| choose_tool(s, tool));
+    };
+    bar = bar
+        .child(host_toolbar_button("tool-pen", "PEN", s.tool == Tool::Pen, true, th, pick_tool(Tool::Pen)))
+        .child(host_toolbar_button("tool-marker", "MARKER", s.tool == Tool::Marker, true, th, pick_tool(Tool::Marker)))
+        .child(host_toolbar_button("tool-rect", "RECT", s.tool == Tool::Rect, true, th, pick_tool(Tool::Rect)))
+        .child(host_toolbar_button("tool-arrow", "ARROW", s.tool == Tool::Arrow, true, th, pick_tool(Tool::Arrow)))
+        .child(host_toolbar_button("tool-eraser", "ERASER", s.tool == Tool::Eraser, true, th, pick_tool(Tool::Eraser)))
+        .child(sep(th));
+    for i in 0..PALETTE.len() {
+        let (rgb, name) = PALETTE[i];
+        let selected = s.color_idx == i;
+        bar = bar.child(
+            el().key(format!("color-{i}")).hit().role("button").label(name.to_owned())
+                .size(28.0, 28.0).center()
+                .fill(if selected { th.accent_soft } else { CLEAR })
+                .border(1.0, if selected { th.accent } else { CLEAR })
+                .hover(th.hover).cursor(Cursor::Pointer)
+                .on_press(move |h: &mut Host, tx: &mut Tx| {
+                    h.editor_update(tx, move |s, _| {
+                        s.color_idx = i;
+                        s.status = None;
+                    });
+                })
+                .child(el().size(14.0, 14.0).fill(rgba(rgb, 1.0)).border(1.0, th.swatch_outline)),
+        );
+    }
+    bar = bar.child(sep(th));
+    for i in 0..3 {
+        let selected = s.size_idx == i;
+        let d = [6.0_f32, 10.0, 14.0][i.min(2)];
+        let name = ["Small", "Medium", "Large"][i.min(2)];
+        bar = bar.child(
+            el().key(format!("size-{i}")).hit().role("button").label(name.to_owned())
+                .size(28.0, 28.0).center()
+                .fill(if selected { th.accent_soft } else { CLEAR })
+                .border(1.0, if selected { th.accent } else { CLEAR })
+                .hover(th.hover).cursor(Cursor::Pointer)
+                .on_press(move |h: &mut Host, tx: &mut Tx| {
+                    h.editor_update(tx, move |s, _| {
+                        s.size_idx = i.min(2);
+                        s.status = None;
+                    });
+                })
+                .child(el().size(d, d).fill(if selected { th.accent } else { th.text })),
+        );
+    }
+    bar = bar.child(sep(th))
+        .child(host_toolbar_button("undo", "UNDO", false, !s.annotations.is_empty(), th, |h, tx| {
+            h.editor_update(tx, |s, _| undo_action(s));
+        }))
+        .child(host_toolbar_button("redo", "REDO", false, !s.redo.is_empty(), th, |h, tx| {
+            h.editor_update(tx, |s, _| redo_action(s));
+        }))
+        .child(sep(th))
+        .child(host_toolbar_button("copy", "COPY", true, true, th, |h, tx| {
+            h.editor_update(tx, |s, _| copy_action(s));
+        }))
+        .child(
+            el().key("save").hit().focusable(true).role("button").label("Save")
+                .h(32.0).px(9.0).center().fill(th.accent_soft).border(1.0, th.accent)
+                .hover(th.accent_soft).cursor(Cursor::Pointer)
+                .on_press(|h: &mut Host, tx: &mut Tx| host_save_action(h, tx))
+                .child(text("SAVE").font(type_::LABEL).color(th.accent)),
+        )
+        .child(host_toolbar_button("settings", "SETTINGS", false, true, th, |h, _tx| h.open_settings_from_editor()))
+        .child(host_toolbar_button("close", "CLOSE", false, true, th, |h, _tx| h.close_editor()));
+    bar
+}
+
+fn editor_titlebar(th: ThemeColors, maximized: bool) -> El {
+    let max_label = if maximized { "Restore" } else { "Maximize" };
+    let close_hover = rgba([214, 64, 64], 0.9);
+    row().key("editor-titlebar").w_full().h(EDITOR_TITLEBAR_HEIGHT).items_center().window_drag()
+        .child(
+            row().key("editor-titlebar-title").grow(1.0).h_full().items_center().pl(14.0).gap(10.0)
+                .child(el().size(8.0, 8.0).fill(th.accent))
+                .child(text("WEW EDITOR").font(type_::LABEL).color(th.text)),
+        )
+        .child(titlebar_button("editor-titlebar-minimize", "Minimize", caption_glyph("min", false, th.text), th.hover, titlebar_minimize))
+        .child(titlebar_button("editor-titlebar-maximize", max_label, caption_glyph("max", maximized, th.text), th.hover, titlebar_maximize))
+        .child(titlebar_button("editor-titlebar-close", "Close editor", caption_glyph("close", false, th.text), close_hover, editor_titlebar_close))
+}
+
+fn editor_titlebar_close(h: &mut Host, _tx: &mut Tx) { h.close_editor(); }
+
+/// The normal resizable editor window (Windows/macOS): app titlebar on Windows, native frame on
+/// macOS, and the same blueprint editor tools, shortcuts and rendering as the overlay editor.
+fn editor_window_view(h: &Host, cx: &mut Cx<Host>) -> El {
+    let th = h.settings.lock().unwrap().theme.colors();
+    let empty = || el().key("editor-empty").w_full().h_full().fill(th.sheet);
+    let guard = match h.editor.lock() {
+        Ok(g) => g,
+        Err(_) => return empty(),
+    };
+    let Some(state) = guard.as_ref() else { return empty() };
+    let s: &State = state.as_ref();
+    let Some(crop) = &s.crop else { return empty() };
+    let th = s.theme;
+    let (lw, full_h) = cx.window_size();
+    let tb_h = if CUSTOM_EDITOR_TITLEBAR { EDITOR_TITLEBAR_HEIGHT } else { 0.0 };
+    let body_h = (full_h - tb_h).max(1.0);
+    let editor_logical = (lw, body_h);
+    let g = editor_geom(crop.img.w, crop.img.h, editor_logical);
+    let ink = annotations_shape_at(s, editor_logical);
+    let image = el().key("editor-image").pin(Some(g.ox), Some(g.oy), None, None)
+        .size(g.dw, g.dh).hit().clip_soft(0.0).cursor(Cursor::Crosshair)
+        .on_drag(move |h: &mut Host, d, tx| {
+            if let Ok(mut slot) = h.editor.lock() {
+                if let Some(s) = slot.as_mut() {
+                    on_editor_drag_at(s, d, tx, editor_logical);
+                }
+            }
+            tx.instant();
+        })
+        .on_secondary_press(|h: &mut Host, _p, _tx| h.close_editor())
+        .child(el().key("editor-pixels").pin(Some(0.0), Some(0.0), None, None).size(g.dw, g.dh).pixels(&crop.pixels))
+        .child(canvas(ink).key("editor-ink").pin(Some(0.0), Some(0.0), None, None).size(g.dw, g.dh));
+    let fig = format!("FIG.01 // {} x {} PX // {} OPS", crop.img.w, crop.img.h, s.annotations.len());
+    let fig_y = (g.oy - 26.0).max(84.0);
+    let footer = if let Some(status) = &s.status {
+        format!("STATUS // {status}")
+    } else {
+        format!(
+            "SRC {} x {} PX  //  {}+C COPY  //  {}+S SAVE  //  {}+Z UNDO  //  ESC / RIGHT-CLICK CLOSE",
+            crop.img.w, crop.img.h, platform::PRIMARY_MOD, platform::PRIMARY_MOD, platform::PRIMARY_MOD
+        )
+    };
+    let footer_el = el().key("footer-bar").h(30.0).px(12.0).center()
+        .fill(th.panel)
+        .border(1.0, if s.status.is_some() { th.accent } else { th.border_dim })
+        .child(text(footer).font(type_::LABEL).color(if s.status.is_some() { th.accent } else { th.muted }));
+    let mode = if th.dark { "DARK" } else { "LIGHT" };
+    let grid_label = if s.show_grid { format!("GRID 24 PT // {mode}") } else { format!("GRID OFF // {mode}") };
+    let mut body = el().key("editor-body").w_full().grow(1.0).min_h(0.0).fill(th.sheet)
+        .on_secondary_press(|h: &mut Host, _p, _tx| h.close_editor());
+    if s.show_grid {
+        body = body.child(canvas(blueprint_grid(lw, body_h, 0.9, th)).key("bp-grid").pin(Some(0.0), Some(0.0), None, None).size(lw, body_h));
+    }
+    body = body
+        .child(
+            row().key("editor-grid-meta").pin(None, Some(10.0), Some(26.0), None).h(44.0).items_center()
+                .child(text(grid_label).font(type_::LABEL).color(th.muted)),
+        )
+        .child(el().key("fig-tag").pin(Some(g.ox), Some(fig_y), None, None).h(20.0).px(6.0).center()
+            .fill(th.panel_solid).border(1.0, th.border_dim)
+            .child(text(fig).font(type_::LABEL).color(th.muted)))
+        .child(el().key("image-frame-outer").pin(Some(g.ox - 6.0), Some(g.oy - 6.0), None, None)
+            .size(g.dw + 12.0, g.dh + 12.0).border(1.0, th.border_dim))
+        .child(el().key("image-rim").pin(Some(g.ox), Some(g.oy), None, None).size(g.dw, g.dh).border(1.0, th.rim))
+        .child(image)
+        .child(corner_mark("mark-tl", g.ox - 8.5, g.oy - 8.5, th))
+        .child(corner_mark("mark-tr", g.ox + g.dw + 3.5, g.oy - 8.5, th))
+        .child(corner_mark("mark-bl", g.ox - 8.5, g.oy + g.dh + 3.5, th))
+        .child(corner_mark("mark-br", g.ox + g.dw + 3.5, g.oy + g.dh + 3.5, th))
+        .child(row().key("toolbar-wrap").pin(Some(0.0), Some(10.0), None, None).w(lw).justify_center().items_center().child(host_toolbar(s, th)))
+        .child(row().key("footer-wrap").pin(Some(0.0), Some(body_h - 42.0), None, None).w(lw).justify_center().items_center().child(footer_el));
+    let mut root = col().key("editor-root").w_full().h_full().fill(th.sheet);
+    if CUSTOM_EDITOR_TITLEBAR {
+        root = root
+            .child(editor_titlebar(th, cx.is_maximized()))
+            .child(el().key("editor-titlebar-rule").w_full().h(1.0).fill(th.border_dim))
+            .child(body);
+    } else {
+        root = root.child(body);
+    }
+    root
+}
+
+fn caption_glyph(kind: &str, maximized: bool, color: Color) -> Shape {
+    let mut shape = Shape::new();
+    match kind {
+        "min" => shape = shape.line([4.0, 10.0], [14.0, 10.0], 1.3, LineCap::Butt, color),
+        "max" => {
+            if maximized {
+                shape = shape.stroke_with(vec![[6.0, 3.5], [14.0, 3.5], [14.0, 11.5], [11.5, 11.5]], false, 1.3, LineCap::Butt, color);
+                shape = shape.stroke_with(vec![[3.5, 6.5], [11.5, 6.5], [11.5, 14.5], [3.5, 14.5]], true, 1.3, LineCap::Butt, color);
+            } else {
+                shape = shape.stroke_with(vec![[4.5, 4.5], [13.5, 4.5], [13.5, 13.5], [4.5, 13.5]], true, 1.3, LineCap::Butt, color);
+            }
+        }
+        _ => {
+            shape = shape.line([4.5, 4.5], [13.5, 13.5], 1.3, LineCap::Butt, color);
+            shape = shape.line([13.5, 4.5], [4.5, 13.5], 1.3, LineCap::Butt, color);
+        }
+    }
+    shape.view_box(18.0, 18.0)
+}
+
+fn titlebar_button(
+    key: &'static str,
+    label: &'static str,
+    glyph: Shape,
+    hover: Color,
+    action: fn(&mut Host, &mut Tx),
+) -> El {
+    el().key(key).hit().focusable(true).role("button").label(label)
+        .w(46.0).h(SETTINGS_TITLEBAR_HEIGHT).center()
+        .fill(CLEAR).hover(hover).cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(canvas(glyph).size(18.0, 18.0))
+}
+
+fn titlebar_minimize(_h: &mut Host, tx: &mut Tx) { tx.minimize(); }
+fn titlebar_maximize(_h: &mut Host, tx: &mut Tx) { tx.toggle_maximized(); }
+fn titlebar_close(h: &mut Host, _tx: &mut Tx) { h.close_window(); }
+
+/// App-drawn settings titlebar: a drag region with the blueprint frame label and our own
+/// squared caption buttons, replacing the native Windows titlebar.
+fn settings_titlebar(th: ThemeColors, maximized: bool) -> El {
+    let max_label = if maximized { "Restore" } else { "Maximize" };
+    let close_hover = rgba([214, 64, 64], 0.9);
+    row().key("settings-titlebar").w_full().h(SETTINGS_TITLEBAR_HEIGHT).items_center().window_drag()
+        .child(
+            row().key("settings-titlebar-title").grow(1.0).h_full().items_center().pl(14.0).gap(10.0)
+                .child(el().size(8.0, 8.0).fill(th.accent))
+                .child(text("WEW // SETTINGS").font(type_::LABEL).color(th.text))
+                .child(el().size(1.0, 16.0).fill(th.border_dim))
+                .child(text("BLUEPRINT CONTROL PANEL").font(type_::LABEL).color(th.muted)),
+        )
+        .child(titlebar_button("titlebar-minimize", "Minimize", caption_glyph("min", false, th.text), th.hover, titlebar_minimize))
+        .child(titlebar_button("titlebar-maximize", max_label, caption_glyph("max", maximized, th.text), th.hover, titlebar_maximize))
+        .child(titlebar_button("titlebar-close", "Close settings", caption_glyph("close", false, th.text), close_hover, titlebar_close))
+}
+
+fn settings_view(s: &Host, cx: &mut Cx<Host>) -> El {
     let settings = s.settings.lock().unwrap().clone();
     let th = settings.theme.colors();
     let mode = if th.dark { "DARK" } else { "LIGHT" };
-    let mut root = el().key("settings-root").w_full().h_full().fill(th.sheet);
-    if settings.grid {
-        root = root.child(
-            canvas_with(move |[w, h], _| blueprint_grid(w, h, 0.8, th))
-                .key("settings-grid")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
-        );
-    }
+    let root = el().key("settings-root").w_full().h_full().fill(th.sheet);
     let save_mode_label = match settings.save_target {
         SaveTargetMode::FixedFolder => "FIXED",
         SaveTargetMode::AskEveryTime => "PICKER",
@@ -2288,10 +3009,14 @@ fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
         AfterCaptureMode::OpenEditor => "EDITOR",
         AfterCaptureMode::SaveDirectly => "DIRECT",
     };
+    let pick_label = match settings.window_pick {
+        WindowPickMode::List => "LIST",
+        WindowPickMode::Hover => "HOVER",
+    };
     let header = row().key("settings-header").w_full().items_center().gap(12.0)
         .child(col().grow(1.0).gap(4.0)
-            .child(text("WEW // SETTINGS").font(type_::TITLE).color(th.text))
-            .child(text("BLUEPRINT CONTROL PANEL  //  APPEARANCE + CAPTURE + DELIVERY").font(type_::LABEL).color(th.muted)))
+            .child(text("BLUEPRINT CONTROL PANEL").font(type_::TITLE).color(th.text))
+            .child(text("APPEARANCE + CAPTURE + DELIVERY").font(type_::LABEL).color(th.muted)))
         .child(col().gap(4.0)
             .child(text("CONFIG v3 // GEIST MONO").font(type_::LABEL).color(th.muted))
             .child(text(format!(
@@ -2300,15 +3025,15 @@ fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
                 if settings.grid { "ON" } else { "OFF" },
                 if settings.window_shadow { "ON" } else { "OFF" },
             )).font(type_::LABEL).color(th.accent))
-            .child(text(format!("SAVE {} // COPY {} // AFTER {}", save_mode_label, clip_label, after_label))
+            .child(text(format!("SAVE {} // COPY {} // AFTER {} // PICK {}", save_mode_label, clip_label, after_label, pick_label))
                 .font(type_::LABEL).color(th.muted)));
 
     let ids = ThemeId::ALL;
-    let cards_a = row().key("theme-row-a").w_full().gap(10.0).items_center()
+    let cards_a = row().key("theme-row-a").w_full().gap(10.0).items_stretch()
         .child(theme_card(ids[0], settings.theme, settings.grid))
         .child(theme_card(ids[1], settings.theme, settings.grid))
         .child(theme_card(ids[2], settings.theme, settings.grid));
-    let cards_b = row().key("theme-row-b").w_full().gap(10.0).items_center()
+    let cards_b = row().key("theme-row-b").w_full().gap(10.0).items_stretch()
         .child(theme_card(ids[3], settings.theme, settings.grid))
         .child(theme_card(ids[4], settings.theme, settings.grid))
         .child(theme_card(ids[5], settings.theme, settings.grid));
@@ -2349,8 +3074,19 @@ fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
             .child(text("Soft drop shadow baked around window captures // Window mode only // follows rounded corners").font(type_::LABEL).color(th.muted)))
         .child(text(if shadow_on { "ENABLED" } else { "DISABLED" }).font(type_::LABEL).color(if shadow_on { th.accent } else { th.muted }));
 
+    let picker_row = if cfg!(target_os = "windows") {
+        let picking_hover = settings.window_pick == WindowPickMode::Hover;
+        Some(
+            row().key("window-pick-modes").w_full().gap(10.0).items_stretch()
+                .child(option_card("pick-list", "PICK FROM LIST", "Choose the window from a list of open windows.", !picking_hover, th, opt_pick_list))
+                .child(option_card("pick-hover", "PICK BY HOVER", "Hover over the actual window on screen and click to capture it.", picking_hover, th, opt_pick_hover)),
+        )
+    } else {
+        None
+    };
+
     let fixed = settings.save_target == SaveTargetMode::FixedFolder;
-    let save_modes = row().key("save-modes").w_full().gap(10.0).items_center()
+    let save_modes = row().key("save-modes").w_full().gap(10.0).items_stretch()
         .child(option_card("save-fixed", "FIXED FOLDER", "Save directly to one folder every time.", fixed, th, opt_save_fixed))
         .child(option_card("save-ask", "ASK EVERY TIME", "Open a file picker on every Save click.", !fixed, th, opt_save_ask));
     let folder_row = if fixed {
@@ -2379,28 +3115,28 @@ fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
         None
     };
     let editor_after = settings.after_capture == AfterCaptureMode::OpenEditor;
-    let after_row = row().key("after-capture-modes").w_full().gap(10.0).items_center()
+    let after_row = row().key("after-capture-modes").w_full().gap(10.0).items_stretch()
         .child(option_card("after-editor", "OPEN EDITOR", "Annotate every capture before saving or copying.", editor_after, th, opt_after_editor))
         .child(option_card("after-save", "SAVE DIRECTLY (NO EDITOR)", "Save immediately to the fixed folder, or OS default when picker/ask is selected.", !editor_after, th, opt_after_save));
     let auto_clip = settings.clipboard == ClipboardMode::AutoCopy;
-    let clip_modes = row().key("clipboard-modes").w_full().gap(10.0).items_center()
+    let clip_modes = row().key("clipboard-modes").w_full().gap(10.0).items_stretch()
         .child(option_card("clip-auto", "AUTO COPY ON CAPTURE", "Copy the finished screenshot to the clipboard automatically every time.", auto_clip, th, opt_clip_auto))
         .child(option_card("clip-button", "COPY BUTTON ONLY", "Only copy when COPY is clicked in the editor toolbar.", !auto_clip, th, opt_clip_button));
 
     let reference = row().key("shortcut-reference").w_full().gap(8.0).items_center()
-        .child(el().grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
+        .child(el().w(0.0).grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
             .child(col().gap(3.0)
                 .child(text(platform::LAUNCH_SHORTCUT).font(type_::LABEL).color(th.accent))
-                .child(text("TAKE A SNIP").font(type_::LABEL).color(th.muted))))
-        .child(el().grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
+                .child(text("CAPTURE / QUICK SAVE").font(type_::LABEL).color(th.muted))))
+        .child(el().w(0.0).grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
             .child(col().gap(3.0)
                 .child(text(format!("{}+C / {}+S", platform::PRIMARY_MOD, platform::PRIMARY_MOD)).font(type_::LABEL).color(th.accent))
                 .child(text("COPY / SAVE").font(type_::LABEL).color(th.muted))))
-        .child(el().grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
+        .child(el().w(0.0).grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
             .child(col().gap(3.0)
                 .child(text(format!("{}+Z / {}+Y", platform::PRIMARY_MOD, platform::PRIMARY_MOD)).font(type_::LABEL).color(th.accent))
                 .child(text("UNDO / REDO").font(type_::LABEL).color(th.muted))))
-        .child(el().grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
+        .child(el().w(0.0).grow(1.0).min_w(0.0).padding(8.0).fill(th.panel).border(1.0, th.border_dim)
             .child(col().gap(3.0)
                 .child(text("ESC / RIGHT-CLICK").font(type_::LABEL).color(th.accent))
                 .child(text("CLOSE").font(type_::LABEL).color(th.muted))));
@@ -2424,7 +3160,11 @@ fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
         .child(settings_section("02 // TECHNICAL GRID", "24 PT // 120 PT MAJOR", th))
         .child(toggle)
         .child(settings_section("03 // WINDOW CAPTURE", "WINDOW MODE ONLY", th))
-        .child(shadow_toggle)
+        .child(shadow_toggle);
+    if let Some(row_el) = picker_row {
+        content = content.child(row_el);
+    }
+    content = content
         .child(settings_section("04 // SAVE", "TOOLBAR SAVE + DIRECT SAVE", th))
         .child(save_modes);
     if let Some(row_el) = folder_row {
@@ -2438,9 +3178,21 @@ fn settings_view(s: &Host, _: &mut Cx<Host>) -> El {
         .child(reference)
         .child(el().h(8.0))
         .child(footer);
-    root.child(
-        col().key("settings-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(content),
-    )
+    // Settings uses a plain sheet (no grid background); the grid setting still applies to the
+    // capture overlay and editor.
+    let sheet = col().key("settings-sheet").w_full().child(content);
+    let scroll = col().key("settings-scroll").w_full().grow(1.0).min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false }).child(sheet);
+    if CUSTOM_SETTINGS_TITLEBAR {
+        root.child(
+            col().key("settings-shell").w_full().h_full()
+                .child(settings_titlebar(th, cx.is_maximized()))
+                .child(el().key("settings-titlebar-rule").w_full().h(1.0).fill(th.border_dim))
+                .child(scroll),
+        )
+    } else {
+        root.child(scroll.h_full())
+    }
 }
 
 fn fill_demo_annotations(s: &mut State) {
@@ -2473,10 +3225,103 @@ fn fill_demo_annotations(s: &mut State) {
     });
 }
 
+/// Background Print Screen listener (wew.exe --daemon). Started at sign-in by the installer.
+/// PrtSc opens the capture window, PrtSc+1..4 open it in Rectangle / Window / Full-screen /
+/// Freeform, and Win+PrtSc captures, copies and saves every display with no window.
+#[cfg(target_os = "windows")]
+fn run_daemon() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if !keywatch::single_instance("Local\\wew-printscreen-listener") {
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(_) => return,
+    };
+    let launch_exe = exe.clone();
+    let launch = move |arg: &'static str| {
+        let mut cmd = std::process::Command::new(&launch_exe);
+        cmd.arg(arg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = cmd.spawn();
+    };
+    let hook = keywatch::start_hook(move |event| match event {
+        keywatch::HotkeyEvent::QuickFullscreen => launch("--quick-fullscreen"),
+        keywatch::HotkeyEvent::Capture(2) => launch("--capture=window"),
+        keywatch::HotkeyEvent::Capture(3) => launch("--capture=fullscreen"),
+        keywatch::HotkeyEvent::Capture(4) => launch("--capture=freeform"),
+        keywatch::HotkeyEvent::Capture(_) => launch("--capture=rectangle"),
+    });
+    if hook.is_ok() {
+        // Notification-area icon (hidden-icons overflow), tooltip "Wew". Left-click opens wew
+        // Settings; right-click shows a Settings / Exit menu. Exit terminates every wew process.
+        let tray_exe = exe;
+        let _ = wintray::add_tray_icon(
+            "Wew",
+            move || {
+                let mut cmd = std::process::Command::new(&tray_exe);
+                cmd.arg("--settings")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = cmd.spawn();
+            },
+            || {
+                let mut cmd = std::process::Command::new("taskkill");
+                cmd.args(["/IM", "wew.exe", "/F", "/T"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = cmd.spawn();
+                std::process::exit(0);
+            },
+        );
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "windows")]
+    if args.iter().any(|a| a == "--daemon") {
+        run_daemon();
+        return;
+    }
+    let quick_fullscreen = args.iter().any(|a| a == "--quick-fullscreen");
+    let initial_capture_mode: Option<CaptureMode> = args.iter().find_map(|a| match a.strip_prefix("--capture=") {
+        Some("window") => Some(CaptureMode::Window),
+        Some("fullscreen") => Some(CaptureMode::Fullscreen),
+        Some("freeform") => Some(CaptureMode::Freeform),
+        Some("rectangle") => Some(CaptureMode::Rectangle),
+        _ => None,
+    });
+    // Make sure the background Print Screen listener is running whenever wew is launched
+    // normally (shortcut, --settings, capture, etc.), so PrtSc never falls through to the
+    // Windows Snipping Tool. Single-instance: an existing daemon just stays as it is.
+    #[cfg(target_os = "windows")]
+    if !quick_fullscreen {
+        use std::os::windows::process::CommandExt;
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .arg("--daemon")
+                .creation_flags(0x0800_0000)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
     let demo = std::env::var("WEW_DEMO").unwrap_or_default();
     let autotest = std::env::var("WEW_AUTOTEST").unwrap_or_default();
-    let settings_only = std::env::args().any(|a| a == "--settings");
+    let settings_only = args.iter().any(|a| a == "--settings");
     rune::set_app_id("wew");
     rune::run_windows_with(RunOptions { accessory: true }, move |displays: &[Display]| {
         let captures: Vec<Result<ImageBuf, String>> = if settings_only {
@@ -2492,10 +3337,36 @@ fn main() {
             })
         };
         let loaded = load_settings();
+        if quick_fullscreen {
+            // Win+PrtSc: capture every display, save each PNG to the configured folder and copy
+            // the primary display to the clipboard, with no window or editor ever shown.
+            let dir = effective_save_dir(&loaded);
+            let _ = std::fs::create_dir_all(&dir);
+            let stamp = timestamp_name();
+            let stem = stamp.trim_end_matches(".png").to_owned();
+            let primary_index = displays.iter().position(|d| d.primary).unwrap_or(0);
+            let mut pngs: Vec<Option<Vec<u8>>> = Vec::new();
+            for (i, captured) in captures.into_iter().enumerate() {
+                let png = match captured {
+                    Ok(img) => encode_png(img.w, img.h, &img.rgba).ok(),
+                    Err(_) => None,
+                };
+                if let Some(bytes) = &png {
+                    let name = if i == 0 { format!("{stem}.png") } else { format!("{stem}_{}.png", i + 1) };
+                    let _ = std::fs::write(dir.join(name), bytes);
+                }
+                pngs.push(png);
+            }
+            if let Some(Some(png)) = pngs.get(primary_index).or_else(|| pngs.iter().find(|p| p.is_some())) {
+                let _ = platform::copy_png_to_clipboard(png);
+            }
+            std::process::exit(0);
+        }
         let shared_settings = Arc::new(Mutex::new(loaded.clone()));
         let handles: Handles = Arc::new(Mutex::new(Vec::new()));
         let suspended: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let window_slot: Arc<Mutex<Option<WindowHandle>>> = Arc::new(Mutex::new(None));
+        let editor_slot: Arc<Mutex<Option<WindowHandle>>> = Arc::new(Mutex::new(None));
         let app = App::new(host_spec()).windowless();
         let app_handle = app.handle();
         let quit_handle = app_handle.clone();
@@ -2506,6 +3377,8 @@ fn main() {
             app: app_handle.clone(),
             window: window_slot.clone(),
             suspended: suspended.clone(),
+            editor: Arc::new(Mutex::new(None)),
+            editor_window: editor_slot.clone(),
         };
         let mut app = app.init(move || host_state);
         let open_settings: OpenSettings = {
@@ -2527,6 +3400,20 @@ fn main() {
                 }
             })
         };
+        // Windows/macOS: captures are handed to the normal editor window instead of staying in
+        // the full-screen overlay.
+        let open_editor_handoff: Option<EditorHandoff> = if WINDOWED_EDITOR {
+            let handle = app_handle.clone();
+            Some(Arc::new(move |img: ImageBuf, dpi: f32| {
+                let handle = handle.clone();
+                handle.update(move |host: &mut Host, tx: &mut Tx| {
+                    host.open_editor(img, dpi);
+                    tx.instant();
+                });
+            }))
+        } else {
+            None
+        };
         let mut primary_handle: Option<OverlayHandle<State>> = None;
         let mut count = 0usize;
         for (display, captured) in displays.iter().zip(captures.into_iter()) {
@@ -2541,10 +3428,10 @@ fn main() {
             if std::env::var_os("WEW_DEBUG").is_some() {
                 eprintln!("wew: display key={key:?} name={:?} pos={:?} size={:?} scale={} captured={}x{}", display.name, display.position, display.size, display.scale, screen.w, screen.h);
             }
-            let state = State::new(key.clone(), display.scale as f32, screen, handles.clone(), quit.clone(), loaded.clone(), open_settings.clone());
+            let state = State::new(key.clone(), display.position, display.scale as f32, screen, handles.clone(), quit.clone(), loaded.clone(), open_settings.clone(), open_editor_handoff.clone(), initial_capture_mode.unwrap_or(CaptureMode::Rectangle));
             let target = display.id.clone().map_or(DisplayTarget::Primary, DisplayTarget::Id);
             let (lw, lh) = state.logical;
-            let spec = OverlaySpec::new("wew", (lw, lh), view)
+            let spec = OverlaySpec::new("WEW", (lw, lh), view)
                 .options(OverlayOptions {
                     display: target,
                     placement: Some(OverlayPlacement::FullScreen),
@@ -2579,16 +3466,38 @@ fn main() {
             }
         }
         let all_handles: Vec<OverlayHandle<State>> = entries.iter().map(|(_, h)| h.clone()).collect();
-        let settings_spec = SharedWindowSpec::new("settings", "wew Settings", (860.0, 790.0), settings_view)
+        let mut settings_spec = SharedWindowSpec::new("settings", "Wew Settings", (860.0, 790.0), settings_view)
             .options(WindowOptions::default().visible(false).resizable(true).min_size((760.0, 680.0)))
             .centered()
             .keep_running()
             .on_key(settings_on_key)
             .on_close_request(settings_on_close_request);
+        if CUSTOM_SETTINGS_TITLEBAR {
+            // Replace the native Windows titlebar with the app-drawn blueprint one. Caption
+            // buttons are drawn by settings_titlebar itself (controls(false)); Rune keeps the
+            // resize edges, Aero Snap, double-click maximize and the window menu.
+            settings_spec = settings_spec.titlebar(Titlebar::new(SETTINGS_TITLEBAR_HEIGHT).controls(false));
+        }
         let settings_window = app_handle.open_shared_window(settings_spec);
         if let Ok(mut slot) = window_slot.lock() {
             *slot = Some(settings_window.clone());
         }
+        let mut editor_spec = SharedWindowSpec::new("editor", "Wew Editor", (1100.0, 760.0), editor_window_view)
+            .options(WindowOptions::default().visible(false).resizable(true).min_size((640.0, 480.0)))
+            .centered()
+            .keep_running()
+            .on_key(editor_window_on_key)
+            .on_close_request(editor_window_on_close_request);
+        if CUSTOM_EDITOR_TITLEBAR {
+            editor_spec = editor_spec.titlebar(Titlebar::new(EDITOR_TITLEBAR_HEIGHT).controls(false));
+        }
+        let editor_window = app_handle.open_shared_window(editor_spec);
+        if let Ok(mut slot) = editor_slot.lock() {
+            *slot = Some(editor_window);
+        }
+        // Give the shared windows the rounded W taskbar icon from wew.exe's embedded resource.
+        winicon::apply_icon_when_ready("Wew Settings");
+        winicon::apply_icon_when_ready("Wew Editor");
         if settings_only {
             settings_window.open();
         }
