@@ -3496,8 +3496,11 @@ fn main() {
             *slot = Some(editor_window);
         }
         // Give the shared windows the rounded W taskbar icon from wew.exe's embedded resource.
-        winicon::apply_icon_when_ready("Wew Settings");
-        winicon::apply_icon_when_ready("Wew Editor");
+        #[cfg(target_os = "windows")]
+        {
+            winicon::apply_icon_when_ready("Wew Settings");
+            winicon::apply_icon_when_ready("Wew Editor");
+        }
         if settings_only {
             settings_window.open();
         }
