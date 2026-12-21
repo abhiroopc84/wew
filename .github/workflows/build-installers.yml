@@ -70,40 +70,41 @@ jobs:
             dist/wew_*.deb
           if-no-files-found: error
 
+  # Both architectures are built in one job on purpose: a second macOS matrix job
+  # often sat queued behind the first and was auto-cancelled before a runner freed up,
+  # which left the release job (needs: macos) skipped.
   macos:
-    name: macOS installer (${{ matrix.arch }})
+    name: macOS installers (arm64 + x86_64)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch: arm64
-          - target: x86_64-apple-darwin
-            arch: x86_64
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
 
-      - name: Build wew.app and dmg
+      - name: Build arm64 wew.app, dmg and zip
         env:
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
+          TARGET: aarch64-apple-darwin
+          ARCH: arm64
         run: |
           chmod +x packaging/macos/package-macos.sh
           ./packaging/macos/package-macos.sh
 
-      - name: Upload macOS installer
+      - name: Build x86_64 wew.app, dmg and zip
+        env:
+          TARGET: x86_64-apple-darwin
+          ARCH: x86_64
+        run: ./packaging/macos/package-macos.sh
+
+      - name: Upload macOS installers
         uses: actions/upload-artifact@v4
         with:
-          name: wew-macos-${{ matrix.arch }}
+          name: wew-macos
           path: |
             dist/wew-*.dmg
             dist/wew-*.zip
