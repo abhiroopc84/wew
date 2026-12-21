@@ -70,13 +70,14 @@ EOF
 # Ad-hoc sign so Apple Silicon can launch the bundle without a developer certificate.
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
-# --- dmg with blueprint UI -------------------------------------------------
-# The disk image uses the app's Black Grey blueprint design: grid sheet, squared
-# frame, Geist Mono labels and a technical "WEW // INSTALL" header. Finder window
-# layout (background picture, icon positions, hidden toolbar) is written into the
-# image through AppleScript before converting the read/write image to UDZO.
+# --- dmg with custom installer UI -------------------------------------------
+# assets/dmg-background.png is the committed 1440x960 @ 144 dpi artwork (720x480
+# points). Finder window layout (background picture, icon positions, hidden
+# toolbar) is written into the image through AppleScript before converting the
+# read/write image to UDZO.
 if [ ! -f assets/dmg-background.png ]; then
-  python3 packaging/macos/make-dmg-background.py
+  echo "error: assets/dmg-background.png is missing" >&2
+  exit 1
 fi
 DMG_STAGE="dist/dmg-stage"
 rm -rf "$DMG_STAGE"
@@ -103,7 +104,7 @@ if [ ! -d "$VOL_PATH" ]; then
 fi
 
 # Finder lays out the window: a 720x480 content area (window bounds include the
-# ~28 pt title bar), icon view, no toolbar or status bar, the blueprint backdrop,
+# ~28 pt title bar), icon view, no toolbar or status bar, the installer backdrop,
 # wew.app on the left and Applications on the right. Reopen once to confirm the
 # layout was persisted, then retry if Finder was still settling after the mount.
 layout_applied=0
@@ -154,7 +155,7 @@ if [ "$layout_applied" -ne 1 ]; then
   echo "error: could not apply the blueprint Finder layout to the DMG" >&2
   exit 1
 fi
-echo "Applied blueprint Finder layout to the DMG"
+echo "Applied installer Finder layout to the DMG"
 
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
 rm -f "$RW_DMG"
