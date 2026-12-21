@@ -70,15 +70,62 @@ EOF
 # Ad-hoc sign so Apple Silicon can launch the bundle without a developer certificate.
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
-# --- dmg -------------------------------------------------------------------
+# --- dmg with blueprint UI -------------------------------------------------
+# The disk image uses the app's Black Grey blueprint design: grid sheet, squared
+# frame, Geist Mono labels and a technical "WEW // INSTALL" header. Finder window
+# layout (background picture, icon positions, hidden toolbar) is written into the
+# image through AppleScript before converting the read/write image to UDZO.
+if [ ! -f assets/dmg-background.png ]; then
+  python3 packaging/macos/make-dmg-background.py
+fi
 DMG_STAGE="dist/dmg-stage"
 rm -rf "$DMG_STAGE"
-mkdir -p "$DMG_STAGE"
+mkdir -p "$DMG_STAGE/.background"
 cp -R "$APP" "$DMG_STAGE/wew.app"
 ln -s /Applications "$DMG_STAGE/Applications"
+cp assets/dmg-background.png "$DMG_STAGE/.background/background.png"
+
+RW_DMG="dist/wew-${VERSION}-macos-${ARCH}-rw.dmg"
 DMG="dist/wew-${VERSION}-macos-${ARCH}.dmg"
-hdiutil create -volname "wew ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
+VOLUME="wew ${VERSION}"
+hdiutil create -volname "$VOLUME" -srcfolder "$DMG_STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
 rm -rf "$DMG_STAGE"
+
+MOUNT_DIR="$(mktemp -d)"
+hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_DIR" -nobrowse -readwrite -noautoopen >/dev/null
+
+if osascript <<APPLESCRIPT
+tell application "Finder"
+  tell disk "${VOLUME}"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {200, 160, 920, 640}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 128
+    set background picture of viewOptions to file ".background:background.png"
+    set position of item "wew.app" of container window to {180, 225}
+    set position of item "Applications" of container window to {540, 225}
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+APPLESCRIPT
+then
+  echo "Applied blueprint Finder layout to the DMG"
+else
+  echo "warning: could not apply Finder layout to the DMG" >&2
+fi
+
+sync
+hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || { sleep 2; hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true; }
+rmdir "$MOUNT_DIR" 2>/dev/null || true
+
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
+rm -f "$RW_DMG"
 echo "Built ${DMG}"
 
 # --- zip -------------------------------------------------------------------
