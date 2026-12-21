@@ -6,8 +6,9 @@
 
 [Features](#features) &nbsp;&bull;&nbsp; [Requirements](#requirements) &nbsp;&bull;&nbsp; [Build](#build) &nbsp;&bull;&nbsp; [Install](#build) &nbsp;&bull;&nbsp; [Contributing](CONTRIBUTING.md)
 
-[![CI](https://github.com/abhiroopc84/wew/actions/workflows/ci.yml/badge.svg)](https://github.com/abhiroopc84/ansa/actions/workflows/ci.yml)
-[![GitHub stars](https://img.shields.io/github/stars/abhiroopc84/wew?style=flat&logo=github)](https://github.com/abhiroopc84/ansa/stargazers)
+[![CI](https://github.com/abhiroopc84/wew/actions/workflows/build-installers.yml/badge.svg?branch=main)](https://github.com/abhiroopc84/wew/actions/workflows/build-installers.yml)
+[![Release](https://img.shields.io/github/v/release/abhiroopc84/wew?style=flat&logo=github)](https://github.com/abhiroopc84/wew/releases/tag/v1.0.0)
+[![GitHub stars](https://img.shields.io/github/stars/abhiroopc84/wew?style=flat&logo=github)](https://github.com/abhiroopc84/wew/stargazers)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat)](LICENSE)
 
 </div>
@@ -144,17 +145,17 @@ Builds `wew.exe` and embeds it into `dist\wew-setup.exe`, a single self-containe
 
 ## Releases and CI
 
-GitHub Actions (`.github/workflows/build-installers.yml`) builds every installer on pushes and pull requests, and publishes them to a GitHub Release when a `v*` tag is pushed:
+GitHub Actions ([build-installers.yml](https://github.com/abhiroopc84/wew/actions/workflows/build-installers.yml)) builds every installer on pushes and pull requests, and publishes them to a GitHub Release when a `v*` tag is pushed. The latest release is [**v1.0.0**](https://github.com/abhiroopc84/wew/releases/tag/v1.0.0):
 
-- **Windows** — lean compressed blueprint installer `wew-setup.exe` (Wew Setup, ~40 MB).
-- **Linux** — portable `wew-<version>-linux-x86_64.tar.gz` with bundled `install.sh`, plus a `.deb` package (`wew_<version>_amd64.deb`).
-- **macOS** — ad-hoc signed `wew.app` packaged as `.dmg` and `.zip` for both Apple Silicon (`arm64`) and Intel (`x86_64`).
+- **Windows** — lean compressed blueprint installer [`wew-setup.exe`](https://github.com/abhiroopc84/wew/releases/download/v1.0.0/wew-setup.exe) (Wew Setup, ~40 MB).
+- **Linux** — portable `wew-1.0.0-linux-x86_64.tar.gz` with bundled `install.sh`, plus a `.deb` package (`wew_1.0.0_amd64.deb`).
+- **macOS** — ad-hoc signed `wew.app` packaged as `.dmg` and `.zip` for both Apple Silicon (`arm64`) and Intel (`x86_64`): `wew-1.0.0-macos-arm64.dmg`, `wew-1.0.0-macos-x86_64.dmg` (with the custom drag-to-Applications backdrop) and their `.zip` counterparts.
 
 To publish a release:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 Packaging scripts live in `packaging/linux/` and `packaging/macos/` and can also be run locally on those platforms.

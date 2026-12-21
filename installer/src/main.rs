@@ -33,7 +33,7 @@ fn unpack_wew_exe() -> Result<Vec<u8>, String> {
         .map_err(|e| format!("could not unpack bundled wew.exe: {e}"))?;
     Ok(out)
 }
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "1.0.0";
 const TITLEBAR_H: f32 = 40.0;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
