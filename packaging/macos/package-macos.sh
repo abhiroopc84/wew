@@ -91,17 +91,31 @@ VOLUME="wew ${VERSION}"
 hdiutil create -volname "$VOLUME" -srcfolder "$DMG_STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
 rm -rf "$DMG_STAGE"
 
-MOUNT_DIR="$(mktemp -d)"
-hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_DIR" -nobrowse -readwrite -noautoopen >/dev/null
+# Mount read/write under /Volumes so Finder can see the disk. Do not use
+# -nobrowse or a custom mountpoint: Finder then cannot resolve `disk "${VOLUME}"`
+# (-1728) and the layout never reaches the image's .DS_Store.
+VOL_PATH="/Volumes/${VOLUME}"
+hdiutil attach "$RW_DMG" -readwrite -noautoopen >/dev/null
+for _ in $(seq 1 30); do [ -d "$VOL_PATH" ] && break; sleep 0.5; done
+if [ ! -d "$VOL_PATH" ]; then
+  echo "error: ${RW_DMG} did not mount at ${VOL_PATH}" >&2
+  exit 1
+fi
 
-if osascript <<APPLESCRIPT
+# Finder lays out the window: a 720x480 content area (window bounds include the
+# ~28 pt title bar), icon view, no toolbar or status bar, the blueprint backdrop,
+# wew.app on the left and Applications on the right. Reopen once to confirm the
+# layout was persisted, then retry if Finder was still settling after the mount.
+layout_applied=0
+for attempt in 1 2 3; do
+  if osascript <<APPLESCRIPT
 tell application "Finder"
   tell disk "${VOLUME}"
     open
     set current view of container window to icon view
     set toolbar visible of container window to false
     set statusbar visible of container window to false
-    set the bounds of container window to {200, 160, 920, 640}
+    set the bounds of container window to {200, 132, 920, 640}
     set viewOptions to the icon view options of container window
     set arrangement of viewOptions to not arranged
     set icon size of viewOptions to 128
@@ -111,18 +125,36 @@ tell application "Finder"
     update without registering applications
     delay 1
     close
+    delay 1
+    open
+    update without registering applications
+    delay 2
   end tell
 end tell
 APPLESCRIPT
-then
-  echo "Applied blueprint Finder layout to the DMG"
-else
-  echo "warning: could not apply Finder layout to the DMG" >&2
-fi
+  then
+    if [ -s "$VOL_PATH/.DS_Store" ]; then layout_applied=1; break; fi
+  fi
+  echo "Finder layout attempt ${attempt} did not stick; retrying" >&2
+  sleep 2
+done
 
+# Close the volume's window so Finder flushes its state, then detach.
+osascript -e "tell application \"Finder\" to close window of disk \"${VOLUME}\"" >/dev/null 2>&1 || true
+sleep 1
 sync
-hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || { sleep 2; hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true; }
-rmdir "$MOUNT_DIR" 2>/dev/null || true
+for _ in $(seq 1 10); do
+  hdiutil detach "$VOL_PATH" >/dev/null 2>&1 && break
+  sleep 2
+done
+if [ -d "$VOL_PATH" ]; then
+  hdiutil detach "$VOL_PATH" -force >/dev/null 2>&1 || true
+fi
+if [ "$layout_applied" -ne 1 ]; then
+  echo "error: could not apply the blueprint Finder layout to the DMG" >&2
+  exit 1
+fi
+echo "Applied blueprint Finder layout to the DMG"
 
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
 rm -f "$RW_DMG"

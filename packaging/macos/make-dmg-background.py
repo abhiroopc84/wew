@@ -93,5 +93,9 @@ text(d, (72, fy0 + 9), "DRAG WEW.APP INTO APPLICATIONS  //  THEN OPEN IT FROM AP
 text(d, (44, 456), "MACOS 11+  //  APPLE SILICON + INTEL", 9, MUTED)
 text(d, (676, 456), "SCREENSHOT + ANNOTATION  //  MIT", 9, MUTED, anchor="ra")
 
-img.save(OUT, optimize=True)
+# Tag the 1440x960 image as 144 dpi so macOS treats it as 720x480 points:
+# Finder draws a background picture at its native point size, and the layout in
+# package-macos.sh places the icons in that 720x480 coordinate space. Retina
+# displays still get the full 2x pixels; 1x displays downsample it.
+img.save(OUT, optimize=True, dpi=(144, 144))
 print("wrote", OUT, img.size)
