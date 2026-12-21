@@ -75,7 +75,9 @@ jobs:
   # which left the release job (needs: macos) skipped.
   macos:
     name: macOS installers (arm64 + x86_64)
-    runs-on: macos-latest
+    # macOS 15 arm64 pool rather than macos-latest: the macos-26 pool left this job queued
+    # past GitHub's queue timeout, cancelling it and skipping the release.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
