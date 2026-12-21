@@ -20,7 +20,7 @@ use std::time::Duration;
 use image::ImageEncoder;
 use rune::tok::type_;
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Color, Cursor, Cx, Display, DisplayTarget, El,
+    App, AppHandle, AppSpec, ChromeInsets, CloseResponse, Color, Cursor, Cx, Display, DisplayTarget, El,
     FileDialogOptions, Icon, Key, KeyEvent, LineCap, LiveShape, OverlayHandle, OverlayInput,
     OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Phase, Pixels, PointerButton,
     RunOptions, ScrollSpec, SharedWindowSpec, Shape, Titlebar, Tx, WindowHandle, WindowOptions, WindowSpec,
@@ -29,25 +29,29 @@ use rune::{
 
 const GEIST_MONO: &[u8] = include_bytes!("../assets/geist-mono.ttf");
 
-/// Height of the app-drawn settings titlebar on Windows, in logical points.
+/// Height of the app-drawn settings titlebar band in logical points.
 const SETTINGS_TITLEBAR_HEIGHT: f32 = 40.0;
-/// Whether the settings window replaces the native titlebar with wew's own (Windows only).
-const CUSTOM_SETTINGS_TITLEBAR: bool = cfg!(target_os = "windows");
-/// Height of the app-drawn editor titlebar on Windows, in logical points.
+/// Height of the app-drawn editor titlebar band in logical points.
 const EDITOR_TITLEBAR_HEIGHT: f32 = 40.0;
-/// Whether the editor window replaces the native titlebar with wew's own (Windows only).
-const CUSTOM_EDITOR_TITLEBAR: bool = cfg!(target_os = "windows");
-/// Minimum editor window size in logical points, so the toolbar, figure tag, preview and
-/// footer never overlap. Clamped down to the monitor's work area on very small screens.
-/// Editor minimum size as a share of the display: 50% of the display width and 60% of the
-/// display height (clamped to the monitor's usable work area on small screens).
+/// Whether wew draws its own squared caption buttons over the titlebar (Windows). macOS keeps
+/// its native traffic lights at the leading edge of the band, and Linux shows the caption
+/// buttons of the desktop's own layout when Rune replaces the frame (GNOME Wayland).
+const OWN_CAPTION_BUTTONS: bool = cfg!(target_os = "windows");
+/// Windows and macOS always show wew's titlebar band. Linux shows it only when Rune draws the
+/// window frame (GNOME Wayland); where the compositor keeps its native frame (niri, KDE, X11)
+/// the view sees a zero-height chrome inset and omits the band, since that frame already has a
+/// titlebar above the view.
+const ALWAYS_APP_TITLEBAR: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+/// Minimum editor size as a share of the display: 50% of the display width and 60% of the
+/// display height, plus the titlebar band for the height. Clamped to the monitor's usable work
+/// area on small screens and shared by the Windows, macOS and Linux editor windows.
 const EDITOR_MIN_WIDTH_FRAC: f32 = 0.5;
 const EDITOR_MIN_HEIGHT_FRAC: f32 = 0.6;
 /// Absolute floor for the editor body; below this the image area would collide with the chrome.
 const EDITOR_HARD_MIN_BODY_HEIGHT: f32 = 380.0;
 /// Whether captured snips open in a normal resizable editor window instead of the
-/// full-screen overlay (Windows and macOS; Linux keeps the in-overlay editor).
-const WINDOWED_EDITOR: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+/// full-screen overlay (Windows, macOS and Linux).
+const WINDOWED_EDITOR: bool = cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"));
 /// Marker stored in Host::suspended while the settings window is open over the editor window.
 const EDITOR_SUSPEND_KEY: &str = "__editor__";
 
@@ -2468,7 +2472,9 @@ impl Host {
         let scale = if dpi > 0.1 { dpi } else { 1.0 };
         let img_w = img.w as f32 / scale;
         let img_h = img.h as f32 / scale;
-        let titlebar = if CUSTOM_EDITOR_TITLEBAR { EDITOR_TITLEBAR_HEIGHT } else { 0.0 };
+        // The titlebar band is part of the window content wherever Rune draws it (all three
+        // desktop platforms when it replaces the frame), so the minimum height includes it.
+        let titlebar = EDITOR_TITLEBAR_HEIGHT;
         let window = self.editor_window.lock().ok().and_then(|w| w.clone());
         if let Some(window) = window {
             // Editor minimum = 50% of the display width and 60% of the display height (logical
@@ -2486,9 +2492,7 @@ impl Host {
                     )
                 })
                 .unwrap_or((1920.0, 1080.0, 1872.0, 1000.0));
-            let min_w = (disp_w * EDITOR_MIN_WIDTH_FRAC).min(avail_w).max(avail_w.min(480.0));
-            let hard_h = (EDITOR_HARD_MIN_BODY_HEIGHT + titlebar).min(avail_h);
-            let min_h = (disp_h * EDITOR_MIN_HEIGHT_FRAC + titlebar).min(avail_h).max(hard_h);
+            let (min_w, min_h) = editor_min_size(disp_w, disp_h, avail_w, avail_h, titlebar);
             window.set_size_limits(Some((min_w, min_h)), None);
             // Open at the capture's natural size (plus chrome), between the minimum and a
             // comfortable share of the display; large captures are scaled down by the editor.
@@ -2837,24 +2841,53 @@ fn host_toolbar(s: &State, th: ThemeColors) -> El {
     bar
 }
 
-fn editor_titlebar(th: ThemeColors, maximized: bool) -> El {
+/// Editor window minimum size in logical points: EDITOR_MIN_WIDTH_FRAC of the display width and
+/// EDITOR_MIN_HEIGHT_FRAC of the display height plus the titlebar band, clamped to the usable
+/// work area and never below a body of EDITOR_HARD_MIN_BODY_HEIGHT. Shared by every platform's
+/// editor window (Windows, macOS, Linux).
+fn editor_min_size(disp_w: f32, disp_h: f32, avail_w: f32, avail_h: f32, titlebar: f32) -> (f32, f32) {
+    let min_w = (disp_w * EDITOR_MIN_WIDTH_FRAC).min(avail_w).max(avail_w.min(480.0));
+    let hard_h = (EDITOR_HARD_MIN_BODY_HEIGHT + titlebar).min(avail_h);
+    let min_h = (disp_h * EDITOR_MIN_HEIGHT_FRAC + titlebar).min(avail_h).max(hard_h);
+    (min_w, min_h)
+}
+
+/// The titlebar spec the shared settings/editor windows ask Rune for. Windows hides Rune's own
+/// caption buttons because the blueprint titlebar draws wew's squared ones; macOS keeps the
+/// native traffic lights centred in the band, and Linux gets the desktop's caption buttons in
+/// Rune's frame (or the compositor's native frame where it has one).
+fn titlebar_spec(height: f32) -> Titlebar {
+    if OWN_CAPTION_BUTTONS { Titlebar::new(height).controls(false) } else { Titlebar::new(height) }
+}
+
+/// App-drawn editor titlebar band: drag region, blueprint label after whatever controls the
+/// platform puts at the leading edge (macOS traffic lights, Linux layout buttons), and wew's
+/// own squared caption buttons on Windows.
+fn editor_titlebar(th: ThemeColors, maximized: bool, insets: ChromeInsets) -> El {
     let max_label = if maximized { "Restore" } else { "Maximize" };
     let close_hover = rgba([214, 64, 64], 0.9);
-    row().key("editor-titlebar").w_full().h(EDITOR_TITLEBAR_HEIGHT).items_center().window_drag()
+    let mut bar = row().key("editor-titlebar").w_full().h(EDITOR_TITLEBAR_HEIGHT).items_center().window_drag()
         .child(
-            row().key("editor-titlebar-title").grow(1.0).h_full().items_center().pl(14.0).gap(10.0)
+            row().key("editor-titlebar-title").grow(1.0).h_full().items_center()
+                .pl(insets.leading + 14.0).pr(insets.trailing + 14.0).gap(10.0)
                 .child(el().size(8.0, 8.0).fill(th.accent))
                 .child(text("WEW EDITOR").font(type_::LABEL).color(th.text)),
-        )
-        .child(titlebar_button("editor-titlebar-minimize", "Minimize", caption_glyph("min", false, th.text), th.hover, titlebar_minimize))
-        .child(titlebar_button("editor-titlebar-maximize", max_label, caption_glyph("max", maximized, th.text), th.hover, titlebar_maximize))
-        .child(titlebar_button("editor-titlebar-close", "Close editor", caption_glyph("close", false, th.text), close_hover, editor_titlebar_close))
+        );
+    if OWN_CAPTION_BUTTONS {
+        bar = bar
+            .child(titlebar_button("editor-titlebar-minimize", "Minimize", caption_glyph("min", false, th.text), th.hover, titlebar_minimize))
+            .child(titlebar_button("editor-titlebar-maximize", max_label, caption_glyph("max", maximized, th.text), th.hover, titlebar_maximize))
+            .child(titlebar_button("editor-titlebar-close", "Close editor", caption_glyph("close", false, th.text), close_hover, editor_titlebar_close));
+    }
+    bar
 }
 
 fn editor_titlebar_close(h: &mut Host, _tx: &mut Tx) { h.close_editor(); }
 
-/// The normal resizable editor window (Windows/macOS): app titlebar on Windows, native frame on
-/// macOS, and the same blueprint editor tools, shortcuts and rendering as the overlay editor.
+/// The normal resizable editor window (Windows/macOS/Linux): the blueprint titlebar band above
+/// the editor body, with native traffic lights on macOS, wew's squared buttons on Windows and
+/// the desktop's own buttons (or native frame) on Linux, and the same blueprint editor tools,
+/// shortcuts and rendering as before.
 fn editor_window_view(h: &Host, cx: &mut Cx<Host>) -> El {
     let th = h.settings.lock().unwrap().theme.colors();
     let empty = || el().key("editor-empty").w_full().h_full().fill(th.sheet);
@@ -2866,8 +2899,13 @@ fn editor_window_view(h: &Host, cx: &mut Cx<Host>) -> El {
     let s: &State = state.as_ref();
     let Some(crop) = &s.crop else { return empty() };
     let th = s.theme;
+    // Rune colours the caption buttons it draws itself (Linux own-frame desktops) with the
+    // theme's ink; macOS draws its traffic lights and Windows gets wew's own buttons below.
+    cx.caption_color(th.text);
+    let insets = cx.chrome_insets();
+    let show_titlebar = ALWAYS_APP_TITLEBAR || insets.height > 0.0;
     let (lw, full_h) = cx.window_size();
-    let tb_h = if CUSTOM_EDITOR_TITLEBAR { EDITOR_TITLEBAR_HEIGHT } else { 0.0 };
+    let tb_h = if show_titlebar { EDITOR_TITLEBAR_HEIGHT } else { 0.0 };
     let body_h = (full_h - tb_h).max(1.0);
     let editor_logical = (lw, body_h);
     let g = editor_geom(crop.img.w, crop.img.h, editor_logical);
@@ -2925,9 +2963,9 @@ fn editor_window_view(h: &Host, cx: &mut Cx<Host>) -> El {
         .child(row().key("toolbar-wrap").pin(Some(0.0), Some(10.0), None, None).w(lw).justify_center().items_center().child(host_toolbar(s, th)))
         .child(row().key("footer-wrap").pin(Some(0.0), Some(body_h - 42.0), None, None).w(lw).justify_center().items_center().child(footer_el));
     let mut root = col().key("editor-root").w_full().h_full().fill(th.sheet);
-    if CUSTOM_EDITOR_TITLEBAR {
+    if show_titlebar {
         root = root
-            .child(editor_titlebar(th, cx.is_maximized()))
+            .child(editor_titlebar(th, cx.is_maximized(), insets))
             .child(el().key("editor-titlebar-rule").w_full().h(1.0).fill(th.border_dim))
             .child(body);
     } else {
@@ -2974,28 +3012,39 @@ fn titlebar_minimize(_h: &mut Host, tx: &mut Tx) { tx.minimize(); }
 fn titlebar_maximize(_h: &mut Host, tx: &mut Tx) { tx.toggle_maximized(); }
 fn titlebar_close(h: &mut Host, _tx: &mut Tx) { h.close_window(); }
 
-/// App-drawn settings titlebar: a drag region with the blueprint frame label and our own
-/// squared caption buttons, replacing the native Windows titlebar.
-fn settings_titlebar(th: ThemeColors, maximized: bool) -> El {
+/// App-drawn settings titlebar band: a drag region with the blueprint frame label after the
+/// platform's leading controls (macOS traffic lights, Linux layout buttons) and wew's own
+/// squared caption buttons on Windows.
+fn settings_titlebar(th: ThemeColors, maximized: bool, insets: ChromeInsets) -> El {
     let max_label = if maximized { "Restore" } else { "Maximize" };
     let close_hover = rgba([214, 64, 64], 0.9);
-    row().key("settings-titlebar").w_full().h(SETTINGS_TITLEBAR_HEIGHT).items_center().window_drag()
+    let mut bar = row().key("settings-titlebar").w_full().h(SETTINGS_TITLEBAR_HEIGHT).items_center().window_drag()
         .child(
-            row().key("settings-titlebar-title").grow(1.0).h_full().items_center().pl(14.0).gap(10.0)
+            row().key("settings-titlebar-title").grow(1.0).h_full().items_center()
+                .pl(insets.leading + 14.0).pr(insets.trailing + 14.0).gap(10.0)
                 .child(el().size(8.0, 8.0).fill(th.accent))
                 .child(text("WEW // SETTINGS").font(type_::LABEL).color(th.text))
                 .child(el().size(1.0, 16.0).fill(th.border_dim))
                 .child(text("BLUEPRINT CONTROL PANEL").font(type_::LABEL).color(th.muted)),
-        )
-        .child(titlebar_button("titlebar-minimize", "Minimize", caption_glyph("min", false, th.text), th.hover, titlebar_minimize))
-        .child(titlebar_button("titlebar-maximize", max_label, caption_glyph("max", maximized, th.text), th.hover, titlebar_maximize))
-        .child(titlebar_button("titlebar-close", "Close settings", caption_glyph("close", false, th.text), close_hover, titlebar_close))
+        );
+    if OWN_CAPTION_BUTTONS {
+        bar = bar
+            .child(titlebar_button("titlebar-minimize", "Minimize", caption_glyph("min", false, th.text), th.hover, titlebar_minimize))
+            .child(titlebar_button("titlebar-maximize", max_label, caption_glyph("max", maximized, th.text), th.hover, titlebar_maximize))
+            .child(titlebar_button("titlebar-close", "Close settings", caption_glyph("close", false, th.text), close_hover, titlebar_close));
+    }
+    bar
 }
 
 fn settings_view(s: &Host, cx: &mut Cx<Host>) -> El {
     let settings = s.settings.lock().unwrap().clone();
     let th = settings.theme.colors();
     let mode = if th.dark { "DARK" } else { "LIGHT" };
+    // Rune colours caption buttons it draws itself (Linux own-frame desktops) with the theme's
+    // ink; macOS keeps its native traffic lights and Windows gets wew's own squared buttons.
+    cx.caption_color(th.text);
+    let insets = cx.chrome_insets();
+    let show_titlebar = ALWAYS_APP_TITLEBAR || insets.height > 0.0;
     let root = el().key("settings-root").w_full().h_full().fill(th.sheet);
     let save_mode_label = match settings.save_target {
         SaveTargetMode::FixedFolder => "FIXED",
@@ -3183,10 +3232,10 @@ fn settings_view(s: &Host, cx: &mut Cx<Host>) -> El {
     let sheet = col().key("settings-sheet").w_full().child(content);
     let scroll = col().key("settings-scroll").w_full().grow(1.0).min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).child(sheet);
-    if CUSTOM_SETTINGS_TITLEBAR {
+    if show_titlebar {
         root.child(
             col().key("settings-shell").w_full().h_full()
-                .child(settings_titlebar(th, cx.is_maximized()))
+                .child(settings_titlebar(th, cx.is_maximized(), insets))
                 .child(el().key("settings-titlebar-rule").w_full().h(1.0).fill(th.border_dim))
                 .child(scroll),
         )
@@ -3466,31 +3515,29 @@ fn main() {
             }
         }
         let all_handles: Vec<OverlayHandle<State>> = entries.iter().map(|(_, h)| h.clone()).collect();
-        let mut settings_spec = SharedWindowSpec::new("settings", "Wew Settings", (860.0, 790.0), settings_view)
+        // Both shared windows use wew's blueprint titlebar band on every desktop platform: on
+        // Windows with its own squared caption buttons (controls(false); Rune keeps the resize
+        // edges, Aero Snap, double-click maximize and the window menu), on macOS with the
+        // native traffic lights centred in the band, and on Linux through Rune's frame where
+        // the compositor has none (GNOME Wayland) or the native frame everywhere else.
+        let settings_spec = SharedWindowSpec::new("settings", "Wew Settings", (860.0, 790.0), settings_view)
             .options(WindowOptions::default().visible(false).resizable(true).min_size((760.0, 680.0)))
+            .titlebar(titlebar_spec(SETTINGS_TITLEBAR_HEIGHT))
             .centered()
             .keep_running()
             .on_key(settings_on_key)
             .on_close_request(settings_on_close_request);
-        if CUSTOM_SETTINGS_TITLEBAR {
-            // Replace the native Windows titlebar with the app-drawn blueprint one. Caption
-            // buttons are drawn by settings_titlebar itself (controls(false)); Rune keeps the
-            // resize edges, Aero Snap, double-click maximize and the window menu.
-            settings_spec = settings_spec.titlebar(Titlebar::new(SETTINGS_TITLEBAR_HEIGHT).controls(false));
-        }
         let settings_window = app_handle.open_shared_window(settings_spec);
         if let Ok(mut slot) = window_slot.lock() {
             *slot = Some(settings_window.clone());
         }
-        let mut editor_spec = SharedWindowSpec::new("editor", "Wew Editor", (1100.0, 760.0), editor_window_view)
+        let editor_spec = SharedWindowSpec::new("editor", "Wew Editor", (1100.0, 760.0), editor_window_view)
             .options(WindowOptions::default().visible(false).resizable(true).min_size((640.0, 480.0)))
+            .titlebar(titlebar_spec(EDITOR_TITLEBAR_HEIGHT))
             .centered()
             .keep_running()
             .on_key(editor_window_on_key)
             .on_close_request(editor_window_on_close_request);
-        if CUSTOM_EDITOR_TITLEBAR {
-            editor_spec = editor_spec.titlebar(Titlebar::new(EDITOR_TITLEBAR_HEIGHT).controls(false));
-        }
         let editor_window = app_handle.open_shared_window(editor_spec);
         if let Ok(mut slot) = editor_slot.lock() {
             *slot = Some(editor_window);

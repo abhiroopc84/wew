@@ -27,14 +27,14 @@ Launch wew to freeze every display, drag out a region (or click / press Enter fo
   - **Window:** picker listing on-screen windows, or on Windows an optional hover picker that highlights the real window under the pointer and captures it on click. Captures the chosen window, applies platform window rounding (niri `geometry-corner-radius`, standard macOS window rounding, or Windows 11 rounding), then optionally bakes a soft alpha-aware drop shadow around it.
   - **Full-screen:** click anywhere (or press Enter) to capture that entire display.
   - **Freeform:** draw a loop around the region. While drawing, everything outside the loop is dimmed live and the inside stays bright; pixels outside the loop become transparent in the editor and exported PNG.
-- Editor with **Pen**, **Marker** (highlighter), **Rect**, **Arrow** and **Eraser** tools, five colours and three sizes. On Windows and macOS the editor opens in a normal resizable window (with wew's blueprint titlebar on Windows); Linux keeps the in-overlay full-screen editor.
+- Editor with **Pen**, **Marker** (highlighter), **Rect**, **Arrow** and **Eraser** tools, five colours and three sizes. On Windows, macOS and Linux captures open in a normal resizable window with wew's blueprint titlebar band (own squared caption buttons on Windows, native traffic lights on macOS, Rune's frame on GNOME Wayland or the compositor's native frame on X11/niri) and a screen-aware minimum size (50% of the display width × 60% of its height, clamped to the work area).
 - Undo / Redo, **Copy** to clipboard and **Save** as PNG. Keyboard shortcuts: `Ctrl+C` / `Cmd+C` copy, `Ctrl+S` / `Cmd+S` save, `Ctrl+Z` / `Cmd+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, `Esc` close, and `P` / `M` or `H` / `R` / `A` / `E` for tools.
 - **Settings window** (`SETTINGS` in the overlay/editor top bar, `wew --settings`, or the **wew Settings** launcher entry):
   - **Theme switcher:** Blueprint (dark navy/cyan), White Grey (monochrome light, matched to the ansa light palette: #ffffff / #f4f4f4 / #161616 / #525252), Black Grey (deep monochrome dark, near-black #050505 sheet with dark grey #111111 surfaces — the default), Blueprint Light (light blue), Amber (dark warm), Mint (light cool green).
   - **24 pt technical grid toggle:** shows or hides the blueprint grid in the snip overlay, editor and settings preview.
   - **Window capture shadow:** enabled by default; bakes a visible soft alpha-aware drop shadow around **Window mode** captures only, following the rounded-corner alpha. Exported PNG keeps the transparent padding.
   - **Window picker (Windows):** choose **Pick from list** to select a window from a list, or **Pick by hover** to point at the actual window on screen and click to capture it.
-  - **Custom titlebar:** on Windows the settings window replaces the native titlebar with wew's own blueprint titlebar, drag region and squared caption buttons (resize, Aero Snap and double-click maximize still work).
+  - **Custom titlebar:** the settings window (like the editor) shows wew's 40 pt blueprint titlebar band: its own squared caption buttons on Windows, the native traffic lights inside the band on macOS, and the desktop's own buttons (or native frame) on Linux. The band is a drag region; resize, Aero Snap and double-click maximize still work.
   - **Save button behavior:**
     - **Fixed folder** — Save writes straight to a folder every time. Choose a custom folder with the native folder picker, or reset to the OS default.
     - **Ask every time** — Save opens a native file picker so you choose the filename and location each time.
@@ -171,7 +171,7 @@ Packaging scripts live in `packaging/linux/` and `packaging/macos/` and can also
 4. Annotate in the editor. Click **COPY** (or `Ctrl+C` / `Cmd+C`) to put the PNG on the clipboard, or **SAVE** (`Ctrl+S` / `Cmd+S`) to save under the configured behavior.
 5. Press `Esc`, right-click, or **CLOSE** to close.
 
-The editor stays open after Copy/Save so you can keep annotating; the footer shows the result of the last action. On Windows and macOS captures open in a normal resizable `Wew Editor` window with a screen-aware minimum width/height (1120 × 700 logical body before the titlebar). Click **SETTINGS** to switch theme, toggle the grid/shadow, or change save/clipboard/after-capture behavior.
+The editor stays open after Copy/Save so you can keep annotating; the footer shows the result of the last action. On Windows, macOS and Linux captures open in a normal resizable `Wew Editor` window with a screen-aware minimum width/height (50% of the display width × 60% of its height plus the titlebar band, never below a 380 pt editor body and never larger than the usable work area). Click **SETTINGS** to switch theme, toggle the grid/shadow, or change save/clipboard/after-capture behavior.
 
 ## Settings
 
